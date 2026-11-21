@@ -322,6 +322,10 @@ def _check_documents(
     if set(docs) != set(lengths):
         raise _corrupt(path, "documents and lengths disagree")
     for doc_id, doc in docs.items():
+        try:
+            normalize_doc_id(doc_id)  # the limits add() applies
+        except ValueError as error:
+            raise _corrupt(path, f"{error}: {doc_id[:50]!r}") from error
         if not isinstance(doc, dict) or doc.get("id") != doc_id:
             raise _corrupt(path, f"document {doc_id!r} is not stored under its id")
         if not all(isinstance(value, str) for value in doc.values()):

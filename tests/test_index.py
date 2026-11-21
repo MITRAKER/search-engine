@@ -713,10 +713,28 @@ def index_file(**changes: object) -> str:
     return json.dumps({**good, **changes})
 
 
+def index_file_with_id(doc_id: str) -> str:
+    """A file with one document, stored under ``doc_id``."""
+    return index_file(
+        docs={doc_id: {"id": doc_id, "body": "cat"}},
+        field_lengths={doc_id: {"body": 1}},
+        postings={"cat": {doc_id: {"body": [0]}}},
+    )
+
+
 def test_index_file_helper_makes_a_valid_file(tmp_path):
     path = tmp_path / "good.json"
     path.write_text(index_file())
     assert [hit.doc_id for hit in InvertedIndex.load(path).search("cat")] == ["1"]
+
+
+def test_load_accepts_the_longest_document_id(tmp_path):
+    longest = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 256  # 512 bytes in UTF-8
+    path = tmp_path / "index.json"
+    path.write_text(index_file_with_id(longest))
+    index = InvertedIndex.load(path)
+    assert [hit.doc_id for hit in index.search("cat")] == [longest]
+    assert index.explain("cat", longest) != []
 
 
 @pytest.mark.parametrize(
@@ -749,6 +767,10 @@ def test_index_file_helper_makes_a_valid_file(tmp_path):
         index_file(field_lengths={"1": {"body": 0}}),
         index_file(field_lengths={"1": {"body": 2}}),
         index_file(field_lengths={"1": {"body": 2}}, postings={"cat": {"1": {"body": [3, 1]}}}),
+        # Document ids have the limits add() gives them: 1 to 512 bytes.
+        index_file_with_id(""),
+        index_file_with_id("x" * 513),
+        index_file_with_id("\N{LATIN SMALL LETTER E WITH ACUTE}" * 257),  # 514 bytes
         # Too deep for json, or, where the stack is large enough to parse it
         # (Python 3.14 measures it), not an index: an error either way.
         "[" * 100_000 + "]" * 100_000,
