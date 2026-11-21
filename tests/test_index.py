@@ -525,6 +525,13 @@ def test_switches_must_be_true_or_false(sample_index, options):
         sample_index.search("search", options=options)
 
 
+@pytest.mark.parametrize("fuzzy", ["no", "", 1, 0, [0], None])
+def test_parse_takes_only_true_or_false_for_fuzzy(sample_index, fuzzy):
+    """parse() has a fuzzy switch of its own: "no" must not turn it on."""
+    with pytest.raises(TypeError, match="True or False"):
+        sample_index.parse("serch", fuzzy=fuzzy)
+
+
 def test_parse_checks_the_fields_it_is_given(sample_index):
     with pytest.raises(ValueError, match="unknown fields"):
         sample_index.parse("search", fields=["summary"])

@@ -496,9 +496,11 @@ class InvertedIndex:
     ) -> ParsedQuery:
         """Analyze a query. Wrap it in double quotes for an exact phrase.
 
-        With ``fuzzy``, a word that is not in ``fields`` (default: all fields)
-        is replaced by the closest word that is.
+        With ``fuzzy`` (True or False), a word that is not in ``fields``
+        (default: all fields) is replaced by the closest word that is.
         """
+        if not isinstance(fuzzy, bool):
+            raise TypeError("fuzzy must be True or False")
         text, phrase = split_phrase(query)
         searched = self.fields if fields is None else check_field_names(fields)
         unknown = set(searched) - set(self.fields)
