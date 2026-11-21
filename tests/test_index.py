@@ -17,6 +17,7 @@ from searchengine.index import (
     MAX_QUERY_TERMS,
     MAX_RESULTS,
     check_field_names,
+    resolve_field_weights,
     split_phrase,
 )
 from searchengine.scoring import (
@@ -157,6 +158,23 @@ def test_field_weights_at_the_limits_work():
 def test_field_weights_must_be_numbers_in_a_mapping(weights):
     with pytest.raises(TypeError):
         make_index("x").search("x", field_weights=weights)
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ("title", TypeError),  # would become one field per letter
+        (b"body", TypeError),  # would become one field per byte value
+        ([1, 2], TypeError),
+        ([], ValueError),  # would give no weights at all
+        (["title", "title"], ValueError),
+        ([f"f{number}" for number in range(MAX_FIELDS + 1)], ValueError),
+    ],
+)
+def test_resolve_field_weights_checks_the_field_names(fields, error):
+    for weights in (None, {"title": 2.0}):
+        with pytest.raises(error, match="field"):
+            resolve_field_weights(fields, weights)
 
 
 # ---------- the statistics Lucene's combined_fields uses ----------

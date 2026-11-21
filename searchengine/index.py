@@ -180,21 +180,23 @@ def normalize_document(doc: Mapping[str, Any]) -> dict[str, str]:
 def resolve_field_weights(
     fields: Sequence[str], field_weights: Mapping[str, float] | None
 ) -> dict[str, float]:
-    """Check field weights and return them in field order.
+    """Check field names and weights, and return the weights in field order.
 
+    ``fields`` must be 1 to ``MAX_FIELDS`` distinct names, as for an index.
     Only fields that get a weight are searched. ``None`` means the defaults:
     ``DEFAULT_FIELD_WEIGHTS``, and 1.0 for any other field. A weight must be
     between ``MIN_FIELD_WEIGHT`` and ``MAX_FIELD_WEIGHT``.
     """
+    names = check_field_names(fields)
     if field_weights is None:
-        return {field: DEFAULT_FIELD_WEIGHTS.get(field, 1.0) for field in fields}
+        return {field: DEFAULT_FIELD_WEIGHTS.get(field, 1.0) for field in names}
     if not isinstance(field_weights, Mapping):
         raise TypeError("field_weights must be a mapping of field name to weight")
-    unknown = set(field_weights) - set(fields)
+    unknown = set(field_weights) - set(names)
     if unknown:
-        raise ValueError(f"unknown fields {sorted(unknown, key=str)}; fields are {list(fields)}")
+        raise ValueError(f"unknown fields {sorted(unknown, key=str)}; fields are {list(names)}")
     weights: dict[str, float] = {}
-    for field in fields:
+    for field in names:
         if field in field_weights:
             weight = field_weights[field]
             if isinstance(weight, bool) or not isinstance(weight, (int, float)):
