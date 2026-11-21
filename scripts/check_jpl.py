@@ -34,6 +34,8 @@ at a time:
           operator.attrgetter and methodcaller, the __getattribute__ family,
           and lookups in vars(), globals(), locals() or __dict__. A string
           literal, or a module-level Final string, is a fixed name.
+    JPL0  a file that cannot be read, parsed or checked. It is reported, and
+          the run goes on to the other files.
 
 What one file cannot show is left to review: calls through objects passed in
 as arguments, through properties, dunder methods and inheritance, and calls
@@ -328,13 +330,29 @@ def _resolve(name: str, function: Function, module: Module, local: Mapping[str, 
     return ""
 
 
+def _is_name(node: ast.AST, name: str) -> bool:
+    return isinstance(node, ast.Name) and node.id == name
+
+
+def _is_type_of_self(node: ast.AST) -> bool:
+    """True for the call ``type(self)``. It is told by its shape, not by
+    ast.unparse, which fails on some valid code."""
+    return (
+        isinstance(node, ast.Call)
+        and _is_name(node.func, "type")
+        and len(node.args) == 1
+        and not node.keywords
+        and _is_name(node.args[0], "self")
+    )
+
+
 def _callee(
     func: ast.expr, function: Function, module: Module, local: Mapping[str, set[str]]
 ) -> str:
     """The qualified name of the function or method a call runs, or "" if
     this file cannot tell."""
     owner = function.owner
-    if owner and ast.unparse(func) in ("cls", "type(self)"):
+    if owner and (_is_name(func, "cls") or _is_type_of_self(func)):
         return f"{owner}__init__"
     if isinstance(func, ast.Name):
         target = _resolve(func.id, function, module, local)
@@ -652,9 +670,7 @@ def check_statements(tree: ast.Module, module: Module) -> list[Violation]:
     return found
 
 
-def check_source(source: str | bytes, path: str = "<string>") -> list[Violation]:
-    """Run every check on one file's source code. Bytes are decoded the way
-    Python decodes a file, so a BOM or an encoding comment works."""
+def _check_parsed(source: str | bytes, path: str) -> list[Violation]:
     try:
         tree = ast.parse(source, filename=path)
     except (SyntaxError, ValueError) as error:
@@ -665,6 +681,17 @@ def check_source(source: str | bytes, path: str = "<string>") -> list[Violation]
     violations += check_function_length(module)
     violations += check_statements(tree, module)
     return sorted(violations, key=lambda v: (v.path, v.line, v.rule, v.message))
+
+
+def check_source(source: str | bytes, path: str = "<string>") -> list[Violation]:
+    """Run every check on one file's source code. Bytes are decoded the way
+    Python decodes a file, so a BOM or an encoding comment works. A file that
+    cannot be parsed or checked gives one JPL0 violation, not an exception,
+    so that a run still checks and reports every other file."""
+    try:
+        return _check_parsed(source, path)
+    except Exception as error:  # any failure, such as a parser that gives up on deep nesting
+        return [Violation(path, 1, "JPL0", f"cannot be checked: {type(error).__name__}: {error}")]
 
 
 def python_files(targets: Sequence[str]) -> list[Path]:

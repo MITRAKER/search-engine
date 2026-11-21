@@ -4,6 +4,7 @@ Each rule gets cases it must catch and cases it must leave alone, because a
 checker that cries wolf gets switched off just like one that misses things.
 """
 
+import ast
 import sys
 import textwrap
 from pathlib import Path
@@ -685,6 +686,52 @@ def test_a_null_byte_is_reported_not_raised():
     assert rules("x = 1\0\n") == ["JPL0"]
 
 
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("type(self)", True),
+        ("type(other)", False),
+        ("type(self, bases)", False),
+        ("type(*self)", False),
+        ("type(object=self)", False),
+        ("kind(self)", False),
+        ("type", False),
+        ("self", False),
+    ],
+)
+def test_type_of_self_is_told_by_its_shape(expression, expected):
+    node = ast.parse(expression, mode="eval").body
+    assert check_jpl._is_type_of_self(node) is expected
+
+
+def test_code_that_ast_unparse_cannot_print_is_checked():
+    # On Python 3.11, ast.unparse raises ValueError for a no-break space
+    # inside an f-string's braces, and the checker used it on every call in a
+    # method.
+    method = "class A:\n    def label(self, parts):\n        return f\"{'\u00a0'}\".join(parts)\n"
+    assert rules(method) == []
+
+
+def test_a_long_chain_of_calls_in_a_method_is_checked():
+    # ast.unparse recurses once per call in the chain, so it ran out of stack.
+    method = "class Q:\n    def build(self):\n        return self.q" + ".a()" * 500 + "\n"
+    assert rules(method) == []
+
+
+def test_a_file_too_deep_for_the_parser_is_reported_not_raised():
+    # Python's own parser gives up on 10,000 nested signs with a MemoryError.
+    found_messages = messages("x = " + "-" * 10_000 + "1\n")
+    assert found_messages[0].startswith("JPL0 cannot be checked: MemoryError")
+
+
+def test_a_check_that_fails_is_reported_not_raised(monkeypatch):
+    def fail(module):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(check_jpl, "check_recursion", fail)
+    assert messages("def f():\n    return f()\n") == ["JPL0 cannot be checked: RuntimeError: boom"]
+
+
 def test_files_are_decoded_like_python_does(tmp_path):
     with_bom = tmp_path / "bom.py"
     with_bom.write_bytes(b"\xef\xbb\xbfdef f() -> int:\n    return 1\n")
@@ -705,6 +752,24 @@ def test_main_reports_and_fails(tmp_path, capsys):
 def test_main_reports_a_file_it_cannot_read(tmp_path, capsys):
     assert check_jpl.main([str(tmp_path / "missing.py")]) == 1
     assert "JPL0 cannot be read" in capsys.readouterr().out
+
+
+def test_main_reports_a_file_it_cannot_check_and_goes_on(monkeypatch, tmp_path, capsys):
+    (tmp_path / "a.py").write_text("def f():\n    return f()\n")
+    (tmp_path / "b.py").write_text("def g():\n    return g()\n")
+    real_check = check_jpl.check_recursion
+
+    def fail_on_a(module):
+        if module.path.endswith("a.py"):
+            raise RecursionError("too deep")
+        return real_check(module)
+
+    monkeypatch.setattr(check_jpl, "check_recursion", fail_on_a)
+    assert check_jpl.main([str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert f"{tmp_path / 'a.py'}:1: JPL0 cannot be checked: RecursionError: too deep" in out
+    assert f"{tmp_path / 'b.py'}:1: JPL1 g is recursive" in out
+    assert "JPL check: 2 violation(s)" in out
 
 
 def test_main_reads_its_targets_from_the_command_line(monkeypatch, tmp_path, capsys):
