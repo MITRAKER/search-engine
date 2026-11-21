@@ -72,6 +72,9 @@ MAX_QUERY_LENGTH: Final = MAX_QUERY_TERMS * (MAX_TOKEN_LENGTH + 1)
 # An index file is read whole, so its size is capped. Parsed, it takes about
 # twelve times this much memory.
 MAX_INDEX_BYTES: Final = 500_000_000
+# An index file is read this many bytes at a time, so reading a file takes
+# memory for its real size and one chunk, never for the largest file allowed.
+_READ_CHUNK_BYTES: Final = 2**20
 MAX_DOC_ID_LENGTH: Final = 512  # Elasticsearch's limit for _id, in bytes
 FORMAT_VERSION: Final = 2
 
@@ -257,6 +260,26 @@ def check_field_names(fields: Iterable[str]) -> tuple[str, ...]:
 
 
 # ---------- checking a saved index before trusting it ----------
+
+
+def _read_index_file(path: str | Path) -> bytearray:
+    """The bytes of an index file, read one chunk at a time.
+
+    At most MAX_INDEX_BYTES + 1 bytes are read, so a larger file, or an
+    endless one, is refused without reading all of it.
+    """
+    content = bytearray()
+    with Path(path).open("rb") as file:
+        # A read returns every byte it asks for until the file ends, so these
+        # reads get the whole file, or MAX_INDEX_BYTES + 1 bytes of it.
+        for _ in range(MAX_INDEX_BYTES // _READ_CHUNK_BYTES + 1):
+            chunk = file.read(min(_READ_CHUNK_BYTES, MAX_INDEX_BYTES + 1 - len(content)))
+            if not chunk:
+                break  # the end of the file
+            content += chunk
+    if len(content) > MAX_INDEX_BYTES:
+        raise ValueError(f"{path} is larger than {MAX_INDEX_BYTES} bytes")
+    return content
 
 
 def _corrupt(path: str | Path, what: str) -> ValueError:
@@ -747,16 +770,16 @@ class InvertedIndex:
     def load(cls, path: str | Path) -> InvertedIndex:
         """Read an index written by ``save``, checking all of it first.
 
-        The file is read whole, so it may be at most ``MAX_INDEX_BYTES`` long.
+        The file is read whole, one chunk at a time: it may be at most
+        ``MAX_INDEX_BYTES`` long, and reading it takes memory for its real
+        size plus one chunk.
         """
-        with Path(path).open("rb") as file:
-            content = file.read(MAX_INDEX_BYTES + 1)  # never more than the limit
-        if len(content) > MAX_INDEX_BYTES:
-            raise ValueError(f"{path} is larger than {MAX_INDEX_BYTES} bytes")
         try:
-            raw = json.loads(content.decode("utf-8"))
+            text = _read_index_file(path).decode("utf-8")
         except UnicodeDecodeError as error:
             raise _corrupt(path, "not valid UTF-8") from error
+        try:
+            raw = json.loads(text)
         except json.JSONDecodeError as error:
             raise _corrupt(path, f"invalid JSON: {error.msg}") from error
         except RecursionError as error:  # json gives up on very deep nesting this way

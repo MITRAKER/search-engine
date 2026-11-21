@@ -1,7 +1,9 @@
 import itertools
 import json
 import math
+import tracemalloc
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from hypothesis import given, settings
@@ -10,6 +12,7 @@ from hypothesis import strategies as st
 from searchengine import InvertedIndex, SearchOptions, analyze_tokens, bm25_idf
 from searchengine.index import (
     MAX_FIELDS,
+    MAX_INDEX_BYTES,
     MAX_QUERY_LENGTH,
     MAX_QUERY_TERMS,
     MAX_RESULTS,
@@ -763,6 +766,46 @@ def test_load_refuses_a_file_over_the_size_limit(tmp_path, monkeypatch):
         InvertedIndex.load(path)
     monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size)
     assert [hit.doc_id for hit in InvertedIndex.load(path).search("cat")] == ["1"]
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 4096])
+def test_load_reads_the_file_in_chunks_up_to_the_limit(tmp_path, monkeypatch, chunk):
+    """However the file falls into chunks, a file at the limit loads and a
+    file one byte over it is refused."""
+    path = tmp_path / "index.json"
+    path.write_text(index_file())
+    size = path.stat().st_size
+    monkeypatch.setattr("searchengine.index._READ_CHUNK_BYTES", chunk)
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size)
+    assert [hit.doc_id for hit in InvertedIndex.load(path).search("cat")] == ["1"]
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size - 1)
+    with pytest.raises(ValueError, match=f"larger than {size - 1} bytes"):
+        InvertedIndex.load(path)
+
+
+@pytest.mark.skipif(not Path("/dev/zero").exists(), reason="needs /dev/zero")
+def test_load_stops_reading_an_endless_file(monkeypatch):
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", 10_000)
+    with pytest.raises(ValueError, match="larger than 10000 bytes"):
+        InvertedIndex.load("/dev/zero")
+
+
+def test_loading_a_small_file_takes_little_memory(tmp_path):
+    """Reading the file must not reserve room for the largest file allowed:
+    that alone fails with MemoryError where memory is limited."""
+    path = tmp_path / "index.json"
+    path.write_text(index_file())
+    started_here = not tracemalloc.is_tracing()
+    if started_here:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        InvertedIndex.load(path)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if started_here:
+            tracemalloc.stop()
+    assert peak < MAX_INDEX_BYTES // 100
 
 
 def test_stats(sample_index):
