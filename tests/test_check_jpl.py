@@ -235,6 +235,66 @@ def test_a_call_in_a_lambda_counts_for_the_function_holding_it():
     assert rules(source) == ["JPL1"]
 
 
+def test_a_comprehension_variable_is_not_a_local_of_the_function():
+    source = """
+        def node(tree):
+            names = [node.name for node in tree.children]
+            return node(tree.left) if names else 0
+    """
+    assert messages(source) == ["JPL1 node is recursive"]
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "[run() for run in tasks]",
+        "{run(): 1 for run in tasks}",
+        "[task for task in tasks for run in task if run()]",
+        "list(map(lambda run: run(), tasks))",
+        "[(lambda run: run())(task) for task in tasks]",
+    ],
+)
+def test_a_lambda_parameter_or_comprehension_variable_hides_a_function(use):
+    source = f"""
+        def run(task):
+            return schedule([task])
+
+        def schedule(tasks):
+            return {use}
+    """
+    assert rules(source) == []
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "[run(task) for task in tasks]",
+        "list(map(lambda task: run(task), tasks))",
+        "[run for run in run(tasks)]",  # the first iterable runs outside
+        "(lambda run=run(tasks): run)()",  # so do default values
+    ],
+)
+def test_a_function_is_still_found_inside_lambdas_and_comprehensions(use):
+    source = f"""
+        def run(task):
+            return schedule([task])
+
+        def schedule(tasks):
+            return {use}
+    """
+    assert messages(source) == ["JPL1 run is recursive", "JPL1 schedule is recursive"]
+
+
+def test_a_walrus_in_a_comprehension_binds_in_the_function():
+    source = """
+        def node(tree):
+            if any((node := child) for child in tree):
+                return node()
+            return 0
+    """
+    assert rules(source) == []
+
+
 def test_a_function_defined_twice_keeps_the_calls_of_both():
     source = """
         if FLAG:

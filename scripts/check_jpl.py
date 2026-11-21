@@ -7,10 +7,12 @@ at a time:
 
     JPL1  no recursion: no function or method that can reach itself through
           calls made in the same file. Calls are followed by name, the way
-          Python looks names up (so nested functions count), through self,
-          cls and type(self), through ClassName.method, and from
-          ClassName(...) or cls(...) to __init__. A call inside a lambda
-          counts as a call made by the function that holds the lambda.
+          Python looks names up (so nested functions count, and inside a
+          lambda or a comprehension its parameters and variables hide a
+          function of the same name), through self, cls and type(self),
+          through ClassName.method, and from ClassName(...) or cls(...) to
+          __init__. A call inside a lambda counts as a call made by the
+          function that holds the lambda.
     JPL2  no loop that is unbounded by construction: no ``while True`` (or
           any other true constant, or ``not`` a false one), and no loop or
           comprehension over itertools.count, itertools.cycle,
@@ -65,6 +67,7 @@ BINDING_NODES: Final = (
     ast.MatchStar,
 )
 BLOCK_NODES: Final = (ast.stmt, ast.excepthandler, ast.match_case)
+COMPREHENSIONS: Final = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 # JPL2: iterators that never stop.
 ENDLESS_ITERATORS: Final = frozenset({"itertools.count", "itertools.cycle"})
@@ -136,6 +139,7 @@ NAME_ARGUMENT_FROM_END: Final = MappingProxyType(
 NAMESPACES: Final = frozenset({"vars", "globals", "locals"})
 
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
+Comprehension: TypeAlias = ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,8 +172,23 @@ class Module:
     classes: frozenset[str]  # qualified class names
     names: frozenset[str]  # qualified names of every function and class
     imports: Mapping[str, str]  # local name -> what it was imported as
+    local: Mapping[str, frozenset[str]]  # scope ("" or "f.<locals>.") -> names it binds
     constants: frozenset[str]  # module-level Final strings
     is_test: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Place:
+    """Where code runs: in a function, or at module level (None), and inside
+    which lambdas and comprehensions there, by the names they bind."""
+
+    function: Function | None
+    shadowed: frozenset[str] = frozenset()
+
+    @property
+    def owner(self) -> str:
+        """ "Tree." when self and cls mean an instance of Tree here, else ""."""
+        return self.function.owner if self.function else ""
 
 
 # ---------- reading a file ----------
@@ -238,6 +257,87 @@ def _final_strings(tree: ast.Module) -> frozenset[str]:
     )
 
 
+def _parameters(args: ast.arguments) -> frozenset[str]:
+    every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
+    return frozenset(arg.arg for arg in every if arg is not None)
+
+
+def _comprehension_parts(
+    node: Comprehension, shadowed: frozenset[str]
+) -> list[tuple[ast.AST, frozenset[str]]]:
+    """The parts of a comprehension. Its first iterable runs in the code
+    around it; everything else sees the comprehension's variables."""
+    targets = (name for generator in node.generators for name in ast.walk(generator.target))
+    inner = shadowed | {name.id for name in targets if isinstance(name, ast.Name)}
+    first, *rest = node.generators
+    parts: list[ast.AST] = [first.target, *first.ifs]
+    for generator in rest:
+        parts += [generator.target, generator.iter, *generator.ifs]
+    parts += [
+        child for child in ast.iter_child_nodes(node) if not isinstance(child, ast.comprehension)
+    ]
+    return [(first.iter, shadowed), *((part, inner) for part in parts)]
+
+
+def _runs_here(node: ast.AST, shadowed: frozenset[str]) -> list[tuple[ast.AST, frozenset[str]]]:
+    """The parts of ``node`` that run when the code around it runs, each
+    with the names that the lambdas and comprehensions around it bind. A
+    nested function's body runs later, when it is called, but its decorators
+    and default values run where it is defined. A class body runs at once."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        defaults = [*node.args.defaults, *node.args.kw_defaults]
+        parts = [*node.decorator_list, *(value for value in defaults if value is not None)]
+        return [(part, shadowed) for part in parts]
+    if isinstance(node, ast.Lambda):  # default values run outside the lambda
+        return [(node.args, shadowed), (node.body, shadowed | _parameters(node.args))]
+    if isinstance(node, COMPREHENSIONS):
+        return _comprehension_parts(node, shadowed)
+    return [(child, shadowed) for child in ast.iter_child_nodes(node)]
+
+
+def _own_nodes(body: Sequence[ast.AST]) -> Iterator[tuple[ast.AST, frozenset[str]]]:
+    """The nodes that run when ``body`` runs, without the bodies of the
+    functions defined in it. Each comes with the names that the lambdas and
+    comprehensions around it bind (a lambda's parameters, a comprehension's
+    variables), since there those names mean nothing else."""
+    stack: list[tuple[ast.AST, frozenset[str]]] = [(node, frozenset()) for node in body]
+    while stack:  # bounded: each node is visited once
+        node, shadowed = stack.pop()
+        yield node, shadowed
+        stack.extend(_runs_here(node, shadowed))
+
+
+def _local_names(body: Sequence[ast.AST], parameters: frozenset[str]) -> frozenset[str]:
+    """The names a function (or the module) binds itself: its parameters,
+    and the names it assigns, imports, catches or defines. A comprehension's
+    variables belong to the comprehension, but := inside one binds here."""
+    names = set(parameters)
+    for node, shadowed in _own_nodes(body):
+        if (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Store)
+            and node.id not in shadowed
+        ):
+            names.add(node.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, BINDING_NODES) and node.name:
+            names.add(node.name)
+    return frozenset(names)
+
+
+def _local_scopes(tree: ast.Module, functions: Sequence[Function]) -> dict[str, frozenset[str]]:
+    """The names each scope binds: "" for the module, "f.<locals>." for each
+    function f. A function defined twice binds the names of both."""
+    bodies: dict[str, list[ast.stmt]] = {"": tree.body}
+    parameters: dict[str, frozenset[str]] = {"": frozenset()}
+    for f in functions:
+        scope = f"{f.name}.<locals>."
+        bodies[scope] = [*bodies.get(scope, []), *f.node.body]
+        parameters[scope] = parameters.get(scope, frozenset()) | _parameters(f.node.args)
+    return {scope: _local_names(body, parameters[scope]) for scope, body in bodies.items()}
+
+
 def read_module(tree: ast.Module, path: str) -> Module:
     functions, classes = _definitions(tree)
     names = frozenset(f.name for f in functions) | classes
@@ -248,6 +348,7 @@ def read_module(tree: ast.Module, path: str) -> Module:
         frozenset(classes),
         names,
         MappingProxyType(_imports(tree)),
+        MappingProxyType(_local_scopes(tree, functions)),
         _final_strings(tree),
         is_test,
     )
@@ -270,26 +371,6 @@ def _without_builtins(name: str) -> str:
     return name.removeprefix("builtins.").removeprefix("__builtins__.")
 
 
-def _runs_here(node: ast.AST) -> list[ast.AST]:
-    """The parts of ``node`` that run when the code around it runs. A nested
-    function's body runs later, when it is called, but its decorators and
-    default values run where it is defined. A class body runs at once."""
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        defaults = [*node.args.defaults, *node.args.kw_defaults]
-        return [*node.decorator_list, *(value for value in defaults if value is not None)]
-    return list(ast.iter_child_nodes(node))
-
-
-def own_nodes(function: FunctionNode) -> Iterator[ast.AST]:
-    """The nodes that run when ``function`` runs: its body, without the
-    bodies of the functions defined inside it."""
-    stack: list[ast.AST] = list(function.body)
-    while stack:  # bounded: each node is visited once
-        node = stack.pop()
-        yield node
-        stack.extend(_runs_here(node))
-
-
 def _line(node: ast.AST) -> int:
     """Where ``node`` starts. A comprehension's ``for`` clause has no
     position of its own, so it takes the position of what it loops over."""
@@ -301,31 +382,24 @@ def _line(node: ast.AST) -> int:
 # ---------- JPL1: recursion ----------
 
 
-def _local_names(node: FunctionNode) -> set[str]:
-    """The names a function binds itself: its parameters, and the names it
-    assigns, imports, catches or defines."""
-    args = node.args
-    every = [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg]
-    names = {arg.arg for arg in every if arg is not None}
-    for child in own_nodes(node):
-        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
-            names.add(child.id)
-        elif isinstance(child, (ast.Import, ast.ImportFrom)):
-            names.update(alias.asname or alias.name.split(".")[0] for alias in child.names)
-        elif isinstance(child, BINDING_NODES) and child.name:
-            names.add(child.name)
-    return names
+def _scope_chain(place: Place) -> tuple[str, ...]:
+    """The scopes a bare name is looked up in at ``place``, innermost first:
+    "f.<locals>." for a function f, then "" for the module."""
+    function = place.function
+    return ("",) if function is None else (f"{function.name}.<locals>.", *function.scopes)
 
 
-def _resolve(name: str, function: Function, module: Module, local: Mapping[str, set[str]]) -> str:
-    """The function or class a bare name means inside ``function``, looked
-    up the way Python does: in the function itself, then in the functions
-    around it, then in the module. "" if a variable of that name is found
-    first, or nothing is."""
-    for scope in (f"{function.name}.<locals>.", *function.scopes):
+def _resolve(name: str, place: Place, module: Module) -> str:
+    """The function or class a bare name means at ``place``, looked up the
+    way Python does: in the lambdas and comprehensions around it, in the
+    function itself, then in the functions around it, then in the module.
+    "" if a variable of that name is found first, or nothing is."""
+    if name in place.shadowed:
+        return ""
+    for scope in _scope_chain(place):
         if f"{scope}{name}" in module.names:
             return f"{scope}{name}"
-        if name in local.get(scope, ()):
+        if name in module.local[scope]:
             return ""
     return ""
 
@@ -346,36 +420,34 @@ def _is_type_of_self(node: ast.AST) -> bool:
     )
 
 
-def _callee(
-    func: ast.expr, function: Function, module: Module, local: Mapping[str, set[str]]
-) -> str:
-    """The qualified name of the function or method a call runs, or "" if
-    this file cannot tell."""
-    owner = function.owner
+def _callee(func: ast.expr, place: Place, module: Module) -> str:
+    """The qualified name of the function or method a call at ``place``
+    runs, or "" if this file cannot tell."""
+    owner = place.owner
     if owner and (_is_name(func, "cls") or _is_type_of_self(func)):
         return f"{owner}__init__"
     if isinstance(func, ast.Name):
-        target = _resolve(func.id, function, module, local)
+        target = _resolve(func.id, place, module)
         return f"{target}.__init__" if target in module.classes else target
     if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
         base = func.value.id
         if owner and base in ("self", "cls"):
             return f"{owner}{func.attr}"
-        target = _resolve(base, function, module, local)
+        target = _resolve(base, place, module)
         return f"{target}.{func.attr}" if target in module.classes else ""
     return ""
 
 
 def call_graph(module: Module) -> dict[str, set[str]]:
     """The functions of the file that each function calls."""
-    local: dict[str, set[str]] = {}
+    graph: dict[str, set[str]] = {f.name: set() for f in module.functions}
     for f in module.functions:
-        local.setdefault(f"{f.name}.<locals>.", set()).update(_local_names(f.node))
-    graph: dict[str, set[str]] = {}
-    for f in module.functions:
-        calls = (node for node in own_nodes(f.node) if isinstance(node, ast.Call))
-        callees = {_callee(call.func, f, module, local) for call in calls}
-        graph.setdefault(f.name, set()).update(callees)
+        calls = (
+            _callee(node.func, Place(f, shadowed), module)
+            for node, shadowed in _own_nodes(f.node.body)
+            if isinstance(node, ast.Call)
+        )
+        graph[f.name].update(calls)
     return {name: callees & graph.keys() for name, callees in graph.items()}
 
 
