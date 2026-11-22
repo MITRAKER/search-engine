@@ -20,13 +20,16 @@ at a time:
           itertools.repeat without a count, or iter(function, sentinel).
     JPL4  no function longer than 60 lines.
     JPL6  no shared state that can change: no ``global`` or ``nonlocal``, no
-          globals(), no changes to sys.modules or sys.path. Every name set
-          at module level is marked Final (or TypeAlias; dunder names such
-          as __all__ need no mark), and no list, dict, set or other mutable
-          container is stored at module or class level unless it is frozen
-          on the spot by tuple, frozenset or MappingProxyType. Test files
-          are exempt from this module and class level part, so that they
-          can keep their tables of cases.
+          globals(), no changes to sys.modules or sys.path, and no function
+          that sets or deletes an attribute of a class of the file (by the
+          class's name, or through cls or type(self)). Every name set at
+          module level is marked Final (or TypeAlias; dunder names such as
+          __all__ need no mark), and no list, dict, set or other mutable
+          container is stored at module or class level (in any class body,
+          also of a class defined inside a function) unless it is frozen on
+          the spot by tuple, frozenset or MappingProxyType. Test files are
+          exempt from this module and class level part, so that they can
+          keep their tables of cases.
     JPL8  no code made or loaded at runtime: no eval, exec, compile or
           __import__ (also under another name or through builtins), no
           importlib.import_module, runpy or exec_module; and no
@@ -668,6 +671,29 @@ def _stored_state(node: ast.AST, context: Context) -> str | None:
     return None
 
 
+def _changed_object(node: ast.AST, imports: Mapping[str, str]) -> ast.expr | None:
+    """The object whose attribute ``node`` sets or deletes, if it does: by
+    an assignment, an augmented assignment, del, setattr or delattr."""
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
+        return node.value
+    if (
+        isinstance(node, ast.Call)
+        and node.args
+        and dotted_name(node.func, imports) in ("setattr", "delattr")
+    ):
+        return node.args[0]
+    return None
+
+
+def _changed_class(node: ast.AST, context: Context) -> str:
+    """What ``node`` sets or deletes on a class of this file, if it runs in
+    a function and does."""
+    changed = _changed_object(node, context.imports)
+    if context.place.function is None or changed is None:
+        return ""
+    return ast.unparse(node) if _class_named(changed, context.place, context.module) else ""
+
+
 def check_state(node: ast.AST, context: Context) -> str | None:
     """JPL6: state that is shared and can change."""
     if isinstance(node, (ast.Global, ast.Nonlocal)):
@@ -677,6 +703,9 @@ def check_state(node: ast.AST, context: Context) -> str | None:
     changed = _changed_module_state(node, context.imports)
     if changed:
         return f"changing {changed} is not allowed"
+    changed = _changed_class(node, context)
+    if changed:
+        return f"changing class-level state is not allowed: {changed}"
     if not context.level or context.module.is_test:
         return None
     return _stored_state(node, context)
@@ -706,17 +735,7 @@ def _patched(node: ast.AST, imports: Mapping[str, str]) -> str:
     """What ``node`` sets or deletes on something imported, if anything. A
     name counts as imported only where Python would find the import: a
     parameter or a local variable of the same name is something else."""
-    if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
-        target: ast.expr = node
-    elif (
-        isinstance(node, ast.Call)
-        and node.args
-        and dotted_name(node.func, imports) in ("setattr", "delattr")
-    ):
-        target = node.args[0]
-    else:
-        return ""
-    root = target
+    root = _changed_object(node, imports)
     while isinstance(root, (ast.Attribute, ast.Subscript)):  # bounded by expression depth
         root = root.value
     imported = isinstance(root, ast.Name) and root.id in imports
@@ -782,15 +801,19 @@ def check_attribute_access(node: ast.AST, context: Context) -> str | None:
 
 def _statement_levels(tree: ast.Module) -> dict[int, str]:
     """The statements that run at module level or in a class body (also
-    inside if, try, with or for blocks), by id: "module" or "class"."""
+    inside if, try, with or for blocks, and in the body of a class defined
+    inside a function), by id: "module" or "class"."""
     levels: dict[int, str] = {}
     stack: list[tuple[ast.AST, str]] = [(statement, "module") for statement in tree.body]
     while stack:  # bounded: each statement is visited once
         node, level = stack.pop()
-        levels[id(node)] = level
+        if level:
+            levels[id(node)] = level
         if isinstance(node, ast.ClassDef):
             stack.extend((child, "class") for child in node.body)
-        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            stack.extend((child, "") for child in node.body)
+        else:
             blocks = [
                 child for child in ast.iter_child_nodes(node) if isinstance(child, BLOCK_NODES)
             ]

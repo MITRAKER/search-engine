@@ -639,16 +639,103 @@ def test_mutable_containers_at_class_level():
     assert found(source) == ["3 JPL6", "7 JPL6"]
 
 
+@pytest.mark.parametrize(
+    "where",
+    [
+        "def make():\n    class Registry:\n        items = []\n    return Registry\n",
+        "class A:\n    def make(self):\n        class Registry:\n            items = []\n",
+        "def make():\n    def inner():\n        class Registry:\n            if FLAG:\n"
+        "                items = []\n    return inner\n",
+    ],
+)
+def test_classes_defined_inside_functions_are_checked_too(where):
+    assert messages(where) == [
+        "JPL6 a mutable container at class level is shared state"
+        " (use a tuple, frozenset or MappingProxyType)"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "shown"),
+    [
+        ("Doc.count += 1", "Doc.count"),
+        ("Doc.cache = {}", "Doc.cache"),
+        ("del Doc.cache", "Doc.cache"),
+        ("type(self).count = 0", "type(self).count"),
+        ("Doc.Page.size = 1", "Doc.Page.size"),
+        ("setattr(Doc, 'count', 1)", "setattr(Doc, 'count', 1)"),
+        ("delattr(type(self), 'count')", "delattr(type(self), 'count')"),
+    ],
+)
+def test_a_function_may_not_change_class_level_state(change, shown):
+    source = f"""
+        class Doc:
+            count = 0
+
+            class Page:
+                size = 0
+
+            def update(self):
+                {change}
+    """
+    assert messages(source) == [f"JPL6 changing class-level state is not allowed: {shown}"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "class Doc:\n    @classmethod\n    def reset(cls):\n        cls.count = 0\n",
+        "class Doc:\n    pass\ndef reset():\n    Doc.count = 0\n",
+        "def make():\n    class Doc:\n        pass\n    Doc.count = 0\n    return Doc\n",
+        "class Doc:\n    def update(self):\n        def bump():\n            Doc.count += 1\n",
+    ],
+)
+def test_class_level_state_is_found_through_cls_and_from_any_function(source):
+    assert rules(source) == ["JPL6"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "self.count = 1",  # the instance, not the class
+        "other.count = 1",  # something passed in
+        "kind.count = 1",  # a variable, even one that may hold a class
+        "type(other).count = 1",  # the class of something passed in
+        "self.Page.size",  # read, not changed
+        "Doc.count",
+        "setattr(self, 'count', 1)",
+    ],
+)
+def test_changing_instances_and_reading_classes_is_fine(change):
+    source = f"""
+        class Doc:
+            count = 0
+
+            class Page:
+                size = 0
+
+            def update(self, other):
+                kind = Doc
+                {change}
+    """
+    assert rules(source) == []
+
+
 def test_test_files_may_keep_tables_of_cases():
-    source = "CASES = [1, 2]\nclass TestA:\n    seen = []\n"
+    source = (
+        "CASES = [1, 2]\nclass TestA:\n    seen = []\n"
+        "def test_b():\n    class Fake:\n        calls = []\n"
+    )
     assert rules(source, "tests/test_a.py") == []
     assert rules(source, "test_a.py") == []
-    assert rules(source, "src/a.py") == ["JPL6", "JPL6"]
+    assert rules(source, "src/a.py") == ["JPL6", "JPL6", "JPL6"]
 
 
 def test_test_files_are_still_checked_for_other_shared_state():
     source = "import sys\nsys.modules['x'] = None\ndef f():\n    global X\n"
     assert rules(source, "tests/test_a.py") == ["JPL6", "JPL6"]
+    source = "class Fake:\n    calls = 0\ndef test_a():\n    Fake.calls += 1\n"
+    assert rules(source, "tests/test_a.py") == ["JPL6"]
 
 
 # ---------- JPL8: dynamic code and monkey-patching ----------
