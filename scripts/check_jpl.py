@@ -691,19 +691,27 @@ def _elements(container: ast.expr) -> list[ast.expr]:
 
 def _mutable_value(value: ast.expr, imports: Mapping[str, str]) -> bool:
     """True if ``value`` stores a list, dict, set or other mutable container
-    that is not frozen on the spot by tuple, frozenset or MappingProxyType."""
-    stack = [value]
+    that is not frozen on the spot by tuple, frozenset or MappingProxyType.
+    A freezer copies the container it is given, so only what that container
+    holds is kept, also when a call makes it: in MappingProxyType(dict(a=[]))
+    the list is kept."""
+    stack: list[tuple[ast.expr, bool]] = [(value, False)]  # (part, copied by a freezer)
     while stack:  # bounded: each part of the expression is looked at once
-        part = stack.pop()
+        part, copied = stack.pop()
         name = dotted_name(part.func, imports) if isinstance(part, ast.Call) else ""
-        if isinstance(part, MUTABLE_DISPLAYS) or name in MUTABLE_FACTORIES:
+        if isinstance(part, ast.IfExp):
+            stack += [(part.body, copied), (part.orelse, copied)]
+        elif isinstance(part, ast.Call) and (
+            name in FREEZERS or (copied and name in MUTABLE_FACTORIES)
+        ):
+            stack += [(arg, True) for arg in part.args]
+            stack += [(keyword.value, keyword.arg is None) for keyword in part.keywords]
+        elif copied:
+            stack += [(element, False) for element in _elements(part)]
+        elif isinstance(part, MUTABLE_DISPLAYS) or name in MUTABLE_FACTORIES:
             return True
-        if isinstance(part, ast.Tuple):
-            stack.extend(part.elts)
-        elif isinstance(part, ast.IfExp):
-            stack.extend((part.body, part.orelse))
-        elif isinstance(part, ast.Call) and name in FREEZERS:
-            stack.extend(element for arg in part.args for element in _elements(arg))
+        elif isinstance(part, ast.Tuple):
+            stack += [(element, False) for element in part.elts]
     return False
 
 

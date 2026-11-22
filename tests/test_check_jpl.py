@@ -615,6 +615,14 @@ def test_other_calls_still_need_a_final_mark(statement):
         "MappingProxyType({'a': [1]})",
         "MappingProxyType({k: [k] for k in 'ab'})",
         "frozenset() if A else []",
+        # A freezer copies what it is given, but not what that holds.
+        "MappingProxyType(dict(cache=[]))",
+        "MappingProxyType(dict([('cache', [])]))",
+        "MappingProxyType(dict(**{'cache': []}))",
+        "MappingProxyType(collections.OrderedDict(a=set()))",
+        "tuple(list([[1], [2]]))",
+        "tuple(tuple([[1]]))",
+        "tuple([[1]] if A else [])",
     ],
 )
 def test_mutable_containers_at_module_level(value):
@@ -643,6 +651,11 @@ def test_mutable_containers_at_module_level(value):
         "MappingProxyType({'a': 1})",
         "MappingProxyType({k: len(k) for k in ['a', 'b']})",
         "types.MappingProxyType({'a': (1, 2)})",
+        "MappingProxyType(dict(a=1, b=(2, 3)))",
+        "MappingProxyType(dict(zip('ab', 'cd')))",
+        "tuple(list(range(3)))",
+        "frozenset(set('abc'))",
+        "tuple([1] if A else [])",
         "re.compile('a|b')",
         "'|'.join(['a', 'b'])",  # the list is not kept
         "A | B",
