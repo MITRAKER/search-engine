@@ -40,6 +40,10 @@ at a time:
     JPL0  a file that cannot be read, parsed or checked. It is reported, and
           the run goes on to the other files.
 
+Imported names are looked up the way Python does: an import inside a
+function counts only in that function and the functions inside it, and a
+parameter or variable of the same name hides an import.
+
 What one file cannot show is left to review: calls through objects passed in
 as arguments, through properties, dunder methods and inheritance, and calls
 between files; whether a value built by a function call can change; and
@@ -172,8 +176,9 @@ class Module:
     functions: tuple[Function, ...]
     classes: frozenset[str]  # qualified class names
     names: frozenset[str]  # qualified names of every function and class
-    imports: Mapping[str, str]  # local name -> what it was imported as
     local: Mapping[str, frozenset[str]]  # scope ("" or "f.<locals>.") -> names it binds
+    # scope -> each imported name code there sees -> what it was imported as
+    imports: Mapping[str, Mapping[str, str]]
     constants: frozenset[str]  # module-level Final strings
     is_test: bool
 
@@ -190,6 +195,21 @@ class Place:
     def owner(self) -> str:
         """ "Tree." when self and cls mean an instance of Tree here, else ""."""
         return self.function.owner if self.function else ""
+
+
+AT_MODULE_LEVEL: Final = Place(None)
+
+
+@dataclass(frozen=True, slots=True)
+class Context:
+    """What the checks of one node need: its file, where it runs, the
+    imported names it sees there, and its level, "module" or "class" for a
+    statement that runs at module level or in a class body, else ""."""
+
+    module: Module
+    place: Place
+    imports: Mapping[str, str]
+    level: str
 
 
 # ---------- reading a file ----------
@@ -218,11 +238,12 @@ def _definitions(tree: ast.AST) -> tuple[list[Function], set[str]]:
     return functions, classes
 
 
-def _imports(tree: ast.AST) -> dict[str, str]:
-    """Each imported name, and the module or module attribute it stands for.
-    Relative imports keep their dots, like ".scoring.bm25"."""
+def _imports(body: Sequence[ast.AST]) -> dict[str, str]:
+    """Each name that ``body`` imports itself (not in the functions defined
+    in it), and the module or module attribute it stands for. Relative
+    imports keep their dots, like ".scoring.bm25"."""
     names: dict[str, str] = {}
-    for node in ast.walk(tree):
+    for node, _ in _own_nodes(body):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 top = alias.name.split(".")[0]
@@ -339,17 +360,37 @@ def _local_scopes(tree: ast.Module, functions: Sequence[Function]) -> dict[str, 
     return {scope: _local_names(body, parameters[scope]) for scope, body in bodies.items()}
 
 
+def _scope_imports(
+    tree: ast.Module, functions: Sequence[Function], local: Mapping[str, frozenset[str]]
+) -> dict[str, Mapping[str, str]]:
+    """The imported names each scope sees, the way Python looks names up:
+    its own imports, and those of the scopes around it, unless it binds the
+    same name itself (a parameter or a local variable hides an import)."""
+    own: dict[str, dict[str, str]] = {"": _imports(tree.body)}
+    for f in functions:
+        scope = f"{f.name}.<locals>."
+        own[scope] = {**own.get(scope, {}), **_imports(f.node.body)}
+    seen: dict[str, Mapping[str, str]] = {"": MappingProxyType(own[""])}
+    for f in functions:  # a function always comes after the functions around it
+        scope = f"{f.name}.<locals>."
+        around = seen[f.scopes[0]]
+        visible = {name: full for name, full in around.items() if name not in local[scope]}
+        seen[scope] = MappingProxyType({**visible, **own[scope]})
+    return seen
+
+
 def read_module(tree: ast.Module, path: str) -> Module:
     functions, classes = _definitions(tree)
     names = frozenset(f.name for f in functions) | classes
+    local = _local_scopes(tree, functions)
     is_test = "tests" in Path(path).parts or Path(path).name.startswith("test_")
     return Module(
         path,
         tuple(functions),
         frozenset(classes),
         names,
-        MappingProxyType(_imports(tree)),
-        MappingProxyType(_local_scopes(tree, functions)),
+        MappingProxyType(local),
+        MappingProxyType(_scope_imports(tree, functions, local)),
         _final_strings(tree),
         is_test,
     )
@@ -380,7 +421,7 @@ def _line(node: ast.AST) -> int:
     return getattr(node, "lineno", 1)
 
 
-# ---------- JPL1: recursion ----------
+# ---------- looking names up ----------
 
 
 def _scope_chain(place: Place) -> tuple[str, ...]:
@@ -403,6 +444,15 @@ def _resolve(name: str, place: Place, module: Module) -> str:
         if name in module.local[scope]:
             return ""
     return ""
+
+
+def _imports_at(place: Place, module: Module) -> Mapping[str, str]:
+    """The imported names that code at ``place`` sees (see _scope_imports).
+    A lambda's parameter or a comprehension's variable hides one there."""
+    imports = module.imports[_scope_chain(place)[0]]
+    if place.shadowed.isdisjoint(imports):
+        return imports
+    return {name: full for name, full in imports.items() if name not in place.shadowed}
 
 
 def _is_name(node: ast.AST, name: str) -> bool:
@@ -438,6 +488,9 @@ def _class_named(node: ast.expr, place: Place, module: Module) -> str:
     for attribute in reversed(attributes):  # bounded by the depth of the expression
         path = f"{path}.{attribute}" if path in module.classes else ""
     return path if path in module.classes else ""
+
+
+# ---------- JPL1: recursion ----------
 
 
 def _callee(func: ast.expr, place: Place, module: Module) -> str:
@@ -515,23 +568,23 @@ def _always_true(test: ast.expr) -> bool:
     return isinstance(test, ast.Constant) and bool(test.value)
 
 
-def _endless(iterable: ast.expr, module: Module) -> str:
+def _endless(iterable: ast.expr, imports: Mapping[str, str]) -> str:
     """The name of an iterator that never stops, if ``iterable`` is one."""
     if not isinstance(iterable, ast.Call):
         return ""
-    name = dotted_name(iterable.func, module.imports)
+    name = dotted_name(iterable.func, imports)
     counted = len(iterable.args) > 1 or any(kw.arg == "times" for kw in iterable.keywords)
     if name in ENDLESS_ITERATORS or (name == "itertools.repeat" and not counted):
         return name
     return "iter(function, sentinel)" if name == "iter" and len(iterable.args) == 2 else ""
 
 
-def check_loop(node: ast.AST, module: Module) -> str | None:
+def check_loop(node: ast.AST, context: Context) -> str | None:
     """JPL2: loops that never end by construction."""
     if isinstance(node, ast.While) and _always_true(node.test):
         return f"loop has no upper bound (while {ast.unparse(node.test)})"
     if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
-        endless = _endless(node.iter, module)
+        endless = _endless(node.iter, context.imports)
         if endless:
             return f"loop has no upper bound (for over {endless})"
     return None
@@ -540,7 +593,7 @@ def check_loop(node: ast.AST, module: Module) -> str | None:
 # ---------- JPL6: shared state ----------
 
 
-def _changed_module_state(node: ast.AST, module: Module) -> str:
+def _changed_module_state(node: ast.AST, imports: Mapping[str, str]) -> str:
     """ "sys.modules" or "sys.path" if ``node`` changes one of them."""
     if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(
         node.ctx, (ast.Store, ast.Del)
@@ -552,10 +605,10 @@ def _changed_module_state(node: ast.AST, module: Module) -> str:
         target = node.func.value
     else:
         return ""
-    name = dotted_name(target, module.imports)
+    name = dotted_name(target, imports)
     while name not in SHARED_MODULE_STATE and isinstance(target, (ast.Attribute, ast.Subscript)):
         target = target.value  # bounded by the depth of the expression
-        name = dotted_name(target, module.imports)
+        name = dotted_name(target, imports)
     return name if name in SHARED_MODULE_STATE else ""
 
 
@@ -585,13 +638,13 @@ def _elements(container: ast.expr) -> list[ast.expr]:
     return [container.value] if isinstance(container, ast.DictComp) else []
 
 
-def _mutable_value(value: ast.expr, module: Module) -> bool:
+def _mutable_value(value: ast.expr, imports: Mapping[str, str]) -> bool:
     """True if ``value`` stores a list, dict, set or other mutable container
     that is not frozen on the spot by tuple, frozenset or MappingProxyType."""
     stack = [value]
     while stack:  # bounded: each part of the expression is looked at once
         part = stack.pop()
-        name = dotted_name(part.func, module.imports) if isinstance(part, ast.Call) else ""
+        name = dotted_name(part.func, imports) if isinstance(part, ast.Call) else ""
         if isinstance(part, MUTABLE_DISPLAYS) or name in MUTABLE_FACTORIES:
             return True
         if isinstance(part, ast.Tuple):
@@ -603,39 +656,38 @@ def _mutable_value(value: ast.expr, module: Module) -> bool:
     return False
 
 
-def _stored_state(node: ast.AST, module: Module, level: str) -> str | None:
+def _stored_state(node: ast.AST, context: Context) -> str | None:
     """JPL6 for a statement that runs at module level or in a class body."""
     if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) or node.value is None:
         return None
-    unmarked = _unmarked_names(node) if level == "module" else ""
+    unmarked = _unmarked_names(node) if context.level == "module" else ""
     if unmarked:
         return f"module-level name {unmarked} is not marked Final"
-    if _mutable_value(node.value, module):
-        return MUTABLE_MESSAGE.format(level=level)
+    if _mutable_value(node.value, context.imports):
+        return MUTABLE_MESSAGE.format(level=context.level)
     return None
 
 
-def check_state(node: ast.AST, module: Module, level: str | None) -> str | None:
-    """JPL6: state that is shared and can change. ``level`` is "module" or
-    "class" for a statement that runs at module level or in a class body."""
+def check_state(node: ast.AST, context: Context) -> str | None:
+    """JPL6: state that is shared and can change."""
     if isinstance(node, (ast.Global, ast.Nonlocal)):
         return "global/nonlocal state is not allowed"
-    if isinstance(node, ast.Call) and dotted_name(node.func, module.imports) == "globals":
+    if isinstance(node, ast.Call) and dotted_name(node.func, context.imports) == "globals":
         return "module state through globals() is not allowed"
-    changed = _changed_module_state(node, module)
+    changed = _changed_module_state(node, context.imports)
     if changed:
         return f"changing {changed} is not allowed"
-    if level is None or module.is_test:
+    if not context.level or context.module.is_test:
         return None
-    return _stored_state(node, module, level)
+    return _stored_state(node, context)
 
 
 # ---------- JPL8: dynamic code and monkey-patching ----------
 
 
-def _code_loader(call: ast.Call, module: Module) -> str:
+def _code_loader(call: ast.Call, imports: Mapping[str, str]) -> str:
     """How ``call`` loads code at runtime, if it does."""
-    name = dotted_name(call.func, module.imports)
+    name = dotted_name(call.func, imports)
     if name in CODE_LOADERS:
         return f"{name}()"
     if isinstance(call.func, ast.Attribute) and call.func.attr in LOADER_METHODS:
@@ -644,20 +696,22 @@ def _code_loader(call: ast.Call, module: Module) -> str:
     if not isinstance(looked_up, ast.Constant) or not isinstance(looked_up.value, str):
         return ""
     attribute = looked_up.value
-    full = _without_builtins(f"{dotted_name(call.args[0], module.imports)}.{attribute}")
+    full = _without_builtins(f"{dotted_name(call.args[0], imports)}.{attribute}")
     if full in DYNAMIC_CODE or full in CODE_LOADERS or attribute in LOADER_METHODS:
         return f"getattr(..., {attribute!r})"
     return ""
 
 
-def _patched(node: ast.AST, module: Module) -> str:
-    """What ``node`` sets or deletes on something imported, if anything."""
+def _patched(node: ast.AST, imports: Mapping[str, str]) -> str:
+    """What ``node`` sets or deletes on something imported, if anything. A
+    name counts as imported only where Python would find the import: a
+    parameter or a local variable of the same name is something else."""
     if isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del)):
         target: ast.expr = node
     elif (
         isinstance(node, ast.Call)
         and node.args
-        and dotted_name(node.func, module.imports) in ("setattr", "delattr")
+        and dotted_name(node.func, imports) in ("setattr", "delattr")
     ):
         target = node.args[0]
     else:
@@ -665,20 +719,20 @@ def _patched(node: ast.AST, module: Module) -> str:
     root = target
     while isinstance(root, (ast.Attribute, ast.Subscript)):  # bounded by expression depth
         root = root.value
-    imported = isinstance(root, ast.Name) and root.id in module.imports
+    imported = isinstance(root, ast.Name) and root.id in imports
     return ast.unparse(node) if imported else ""
 
 
-def check_dynamic_code(node: ast.AST, module: Module) -> str | None:
+def check_dynamic_code(node: ast.AST, context: Context) -> str | None:
     """JPL8: code made or loaded at runtime, and monkey-patching."""
     if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-        name = dotted_name(node, module.imports)
+        name = dotted_name(node, context.imports)
         if name in DYNAMIC_CODE:
             return f"dynamic code via {name}"
-    loader = _code_loader(node, module) if isinstance(node, ast.Call) else ""
+    loader = _code_loader(node, context.imports) if isinstance(node, ast.Call) else ""
     if loader:
         return f"code loaded at runtime via {loader}"
-    patched = _patched(node, module)
+    patched = _patched(node, context.imports)
     return f"monkey-patching: {patched}" if patched else None
 
 
@@ -692,10 +746,10 @@ def _fixed_name(node: ast.expr, module: Module) -> bool:
     return isinstance(node, ast.Name) and node.id in module.constants
 
 
-def _attribute_names(call: ast.Call, module: Module) -> list[ast.expr]:
+def _attribute_names(call: ast.Call, imports: Mapping[str, str]) -> list[ast.expr]:
     """The arguments of ``call`` that name an attribute to look up, [] if it
     looks nothing up. An argument unpacked with * could hold the name."""
-    name = dotted_name(call.func, module.imports)
+    name = dotted_name(call.func, imports)
     if name == "operator.attrgetter":
         return call.args
     if name in NAME_ARGUMENT:
@@ -708,15 +762,16 @@ def _attribute_names(call: ast.Call, module: Module) -> list[ast.expr]:
     return starred or call.args[max(position, 0) : position + 1]
 
 
-def check_attribute_access(node: ast.AST, module: Module) -> str | None:
+def check_attribute_access(node: ast.AST, context: Context) -> str | None:
     """JPL9: attributes found by a name computed at runtime."""
+    module = context.module
     if isinstance(node, ast.Call):
-        names = _attribute_names(node, module)
+        names = _attribute_names(node, context.imports)
         if not all(_fixed_name(name, module) for name in names):
             return f"{ast.unparse(node.func)}() with a computed name"
     if isinstance(node, ast.Subscript) and not _fixed_name(node.slice, module):
         value = node.value
-        called = dotted_name(value.func, module.imports) if isinstance(value, ast.Call) else ""
+        called = dotted_name(value.func, context.imports) if isinstance(value, ast.Call) else ""
         if called in NAMESPACES or (isinstance(value, ast.Attribute) and value.attr == "__dict__"):
             return f"{ast.unparse(value)}[...] with a computed name"
     return None
@@ -743,15 +798,30 @@ def _statement_levels(tree: ast.Module) -> dict[int, str]:
     return levels
 
 
+def _places(tree: ast.Module, module: Module) -> dict[int, Place]:
+    """Where each node of the file runs, by id. The parts of a function's
+    signature that are not default values are left out."""
+    bodies = [(None, tree.body), *((f, f.node.body) for f in module.functions)]
+    return {
+        id(node): Place(function, shadowed)
+        for function, body in bodies
+        for node, shadowed in _own_nodes(body)
+    }
+
+
 def check_statements(tree: ast.Module, module: Module) -> list[Violation]:
     levels = _statement_levels(tree)
+    places = _places(tree, module)
     found = []
     for node in ast.walk(tree):
+        place = places.get(id(node), AT_MODULE_LEVEL)
+        imports = _imports_at(place, module)
+        context = Context(module, place, imports, levels.get(id(node), ""))
         checks = (
-            ("JPL2", check_loop(node, module)),
-            ("JPL6", check_state(node, module, levels.get(id(node)))),
-            ("JPL8", check_dynamic_code(node, module)),
-            ("JPL9", check_attribute_access(node, module)),
+            ("JPL2", check_loop(node, context)),
+            ("JPL6", check_state(node, context)),
+            ("JPL8", check_dynamic_code(node, context)),
+            ("JPL9", check_attribute_access(node, context)),
         )
         line = _line(node)
         found += [

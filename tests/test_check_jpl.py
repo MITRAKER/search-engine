@@ -747,6 +747,55 @@ def test_setting_attributes_of_local_objects_is_fine(change):
     assert rules(f"import json\ndef f(self, obj, monkeypatch):\n    {change}\n") == []
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        # An import inside one function is not seen in another.
+        "def load(text):\n    import json\n    return json.loads(text)\n"
+        "def style(json):\n    json.indent = 2\n",
+        # A parameter hides a module-level import of the same name,
+        "from . import config\ndef apply(config):\n    config.verbose = True\n",
+        # and so do a local variable,
+        "import json\ndef f(make):\n    json = make()\n    json.indent = 2\n",
+        # a comprehension's variable
+        "import json\ndef f(items):\n    return [setattr(json, 'x', 1) for json in items]\n",
+        # and a lambda's parameter.
+        "import json\nRESET: Final = lambda json: setattr(json, 'x', 1)\n",
+    ],
+)
+def test_a_name_is_imported_only_where_python_finds_the_import(source):
+    assert rules(source) == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def f(fake):\n    import json\n    json.loads = fake\n",
+        "import json\ndef f(fake):\n    def g():\n        json.loads = fake\n    return g\n",
+        "def f(fake):\n    import json\n    def g():\n        json.loads = fake\n    return g\n",
+        "import json\nclass A:\n    def m(self, fake):\n        json.loads = fake\n",
+        "import json\ndef f(xs, fake):\n    return [setattr(json, 'loads', fake) for x in xs]\n",
+        "import json\ndef f(json_module):\n    json.loads = json_module.loads\n",
+    ],
+)
+def test_an_import_is_found_in_the_function_and_the_functions_inside_it(source):
+    assert rules(source) == ["JPL8"]
+
+
+def test_every_check_looks_imports_up_the_same_way():
+    source = """
+        def first():
+            import itertools as it
+            for _ in it.count():
+                pass
+
+        def second(it):
+            for _ in it.count():
+                pass
+    """
+    assert found(source) == ["4 JPL2"]
+
+
 # ---------- JPL9: attributes by computed names ----------
 
 
