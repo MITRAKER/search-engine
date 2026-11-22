@@ -61,6 +61,11 @@ Imported names are looked up the way Python does: an import inside a
 function counts only in that function and the functions inside it, and a
 parameter or variable of the same name hides an import.
 
+A test file is one named test_*.py, or one in a directory named tests. Only
+the path inside a target given on the command line counts, together with
+the target directory's own name: ``check_jpl.py tests`` checks test files,
+but code that happens to sit below some directory named tests is no test.
+
 What one file cannot show is left to review: calls through objects passed in
 as arguments, through properties, dunder methods and inheritance, and calls
 between files; whether a value built by a function call can change; and
@@ -75,7 +80,7 @@ import ast
 import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import MappingProxyType
 from typing import Final, TypeAlias
 
@@ -422,11 +427,18 @@ def _scope_imports(
     return seen
 
 
-def read_module(tree: ast.Module, path: str) -> Module:
+def _is_test_file(relative: PurePath) -> bool:
+    """True for a test file: one named test_*.py, or one in a directory
+    named tests. ``relative`` is the file's path within the target it was
+    found under, starting with the target directory's own name, so that no
+    directory above the target counts."""
+    return relative.name.startswith("test_") or "tests" in relative.parts[:-1]
+
+
+def read_module(tree: ast.Module, path: str, is_test: bool) -> Module:
     functions, classes = _definitions(tree)
     names = frozenset(f.name for f in functions) | classes
     local = _local_scopes(tree, functions)
-    is_test = "tests" in Path(path).parts or Path(path).name.startswith("test_")
     return Module(
         path,
         tuple(functions),
@@ -1125,48 +1137,62 @@ def check_statements(tree: ast.Module, module: Module) -> list[Violation]:
     return found
 
 
-def _check_parsed(source: str | bytes, path: str) -> list[Violation]:
+def _check_parsed(source: str | bytes, path: str, is_test: bool) -> list[Violation]:
     try:
         tree = ast.parse(source, filename=path)
     except (SyntaxError, ValueError) as error:
         line = (error.lineno if isinstance(error, SyntaxError) else None) or 1
         return [Violation(path, line, "JPL0", f"cannot be parsed: {error}")]
-    module = read_module(tree, path)
+    module = read_module(tree, path, is_test)
     violations = check_recursion(module)
     violations += check_function_length(module)
     violations += check_statements(tree, module)
     return sorted(violations, key=lambda v: (v.path, v.line, v.rule, v.message))
 
 
-def check_source(source: str | bytes, path: str = "<string>") -> list[Violation]:
-    """Run every check on one file's source code. Bytes are decoded the way
-    Python decodes a file, so a BOM or an encoding comment works. A file that
-    cannot be parsed or checked gives one JPL0 violation, not an exception,
-    so that a run still checks and reports every other file."""
+def check_source(
+    source: str | bytes, path: str = "<string>", relative: str | None = None
+) -> list[Violation]:
+    """Run every check on one file's source code. ``path`` names the file in
+    the violations, and ``relative`` (by default ``path``) is its path within
+    the target it was found under, which tells whether it is a test file:
+    one named test_*.py, or one in a directory named tests. Bytes are decoded
+    the way Python decodes a file, so a BOM or an encoding comment works. A
+    file that cannot be parsed or checked gives one JPL0 violation, not an
+    exception, so that a run still checks and reports every other file."""
+    is_test = _is_test_file(PurePath(path if relative is None else relative))
     try:
-        return _check_parsed(source, path)
+        return _check_parsed(source, path, is_test)
     except Exception as error:  # any failure, such as a parser that gives up on deep nesting
         return [Violation(path, 1, "JPL0", f"cannot be checked: {type(error).__name__}: {error}")]
 
 
-def python_files(targets: Sequence[str]) -> list[Path]:
-    files: list[Path] = []
+def python_files(targets: Sequence[str]) -> list[tuple[Path, PurePath]]:
+    """The Python files of ``targets``, each with its path within the target
+    it was found under. That path starts with the target directory's own
+    name, like tests/test_a.py for the target tests or /repo/tests; for a
+    target that is a file, it is the file's name."""
+    files: list[tuple[Path, PurePath]] = []
     for target in targets:
         path = Path(target)
-        files.extend(sorted(path.rglob("*.py")) if path.is_dir() else [path])
+        if path.is_dir():
+            found = sorted(path.rglob("*.py"))
+            files += [(file, PurePath(path.name, file.relative_to(path))) for file in found]
+        else:
+            files.append((path, PurePath(path.name)))
     return files
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     targets = list(sys.argv[1:] if argv is None else argv) or ["searchengine"]
     violations: list[Violation] = []
-    for path in python_files(targets):
+    for path, relative in python_files(targets):
         try:
             source = path.read_bytes()
         except OSError as error:
             violations.append(Violation(str(path), 1, "JPL0", f"cannot be read: {error}"))
             continue
-        violations += check_source(source, str(path))
+        violations += check_source(source, str(path), str(relative))
     for violation in violations:
         print(violation)
     print(f"JPL check: {len(violations)} violation(s)")

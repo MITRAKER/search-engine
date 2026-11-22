@@ -875,6 +875,40 @@ def test_test_files_may_keep_tables_of_cases():
     assert rules(source, "src/a.py") == ["JPL6", "JPL6", "JPL6"]
 
 
+def test_a_test_file_is_told_by_its_path_inside_the_target(tmp_path, capsys):
+    package = tmp_path / "tests" / "proj" / "searchengine"
+    package.mkdir(parents=True)
+    (package / "engine.py").write_text("CACHE = {}\n")
+    # A directory named tests above the target does not make a test file,
+    assert check_jpl.main([str(package)]) == 1
+    expected = f"{package / 'engine.py'}:1: JPL6 module-level name CACHE is not marked Final"
+    assert expected in capsys.readouterr().out
+    # but the target directory's own name counts.
+    assert check_jpl.main([str(tmp_path / "tests")]) == 0
+
+
+def test_files_are_found_with_their_path_inside_the_target(tmp_path, monkeypatch):
+    (tmp_path / "tests" / "unit").mkdir(parents=True)
+    (tmp_path / "tests" / "unit" / "test_a.py").write_text("")
+    (tmp_path / "b.py").write_text("")
+    monkeypatch.chdir(tmp_path)
+    test_a = Path("tests", "unit", "test_a.py")
+    assert check_jpl.python_files([".", "b.py", str(tmp_path / "tests")]) == [
+        (Path("b.py"), Path("b.py")),
+        (test_a, test_a),
+        (Path("b.py"), Path("b.py")),
+        (tmp_path / test_a, test_a),
+    ]
+
+
+def test_check_source_tells_a_test_file_by_the_path_inside_the_target():
+    source = "CACHE = {}\n"
+    assert check_jpl.check_source(source, "tests/a.py") == []  # the path itself by default
+    found_in = check_jpl.check_source(source, "/work/tests/proj/a.py", "proj/a.py")
+    assert [violation.rule for violation in found_in] == ["JPL6"]
+    assert check_jpl.check_source(source, "/work/proj/a.py", "tests/proj/a.py") == []
+
+
 def test_test_files_may_loop_over_their_cases_at_module_level():
     source = "for case in CASES:\n    pass\n"
     assert rules(source, "tests/test_a.py") == []
