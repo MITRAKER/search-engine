@@ -1355,15 +1355,24 @@ def test_main_reports_a_file_it_cannot_check_and_goes_on(monkeypatch, tmp_path, 
 
 
 def test_main_reads_its_targets_from_the_command_line(monkeypatch, tmp_path, capsys):
-    (tmp_path / "good.py").write_text("def g():\n    return 1\n")
+    # The file has a violation, so the run can only pass if main never reads it.
+    (tmp_path / "bad.py").write_text("def f():\n    return f()\n")
     monkeypatch.setattr(sys, "argv", ["check_jpl.py", str(tmp_path)])
-    assert check_jpl.main() == 0
-    assert "JPL check: 0 violation(s)" in capsys.readouterr().out
+    assert check_jpl.main() == 1
+    out = capsys.readouterr().out
+    assert f"{tmp_path / 'bad.py'}:1: JPL1 f is recursive" in out
+    assert "JPL check: 1 violation(s)" in out
 
 
-def test_main_checks_the_package_by_default(monkeypatch):
-    monkeypatch.chdir(ROOT)
-    assert check_jpl.main([]) == 0
+def test_main_checks_the_package_by_default(monkeypatch, tmp_path, capsys):
+    # A searchengine package with a violation, so that checking nothing fails.
+    (tmp_path / "searchengine").mkdir()
+    (tmp_path / "searchengine" / "bad.py").write_text("def f():\n    return f()\n")
+    monkeypatch.chdir(tmp_path)
+    assert check_jpl.main([]) == 1
+    out = capsys.readouterr().out
+    assert f"{Path('searchengine', 'bad.py')}:1: JPL1 f is recursive" in out
+    assert "JPL check: 1 violation(s)" in out
 
 
 def test_project_code_follows_the_rules():
