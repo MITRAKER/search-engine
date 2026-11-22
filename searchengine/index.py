@@ -66,9 +66,10 @@ DEFAULT_FIELD_WEIGHTS: Final[Mapping[str, float]] = MappingProxyType({"title": 3
 MAX_FIELDS: Final = 32
 MAX_RESULTS: Final = 1000
 MAX_QUERY_TERMS: Final = 64
-# Room for MAX_QUERY_TERMS words of the longest kind. Checked before any
+# Room for a quoted phrase of MAX_QUERY_TERMS words of the longest kind: the
+# words, a space between each two, and the two quotes. Checked before any
 # analysis, so a huge query costs nothing before it is rejected.
-MAX_QUERY_LENGTH: Final = MAX_QUERY_TERMS * (MAX_TOKEN_LENGTH + 1)
+MAX_QUERY_LENGTH: Final = MAX_QUERY_TERMS * MAX_TOKEN_LENGTH + (MAX_QUERY_TERMS - 1) + 2
 # An index file is read whole, so its size is capped. Parsed, it takes about
 # twelve times this much memory.
 MAX_INDEX_BYTES: Final = 500_000_000

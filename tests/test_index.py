@@ -11,6 +11,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from searchengine import InvertedIndex, SearchOptions, analyze_tokens, bm25_idf
+from searchengine.analyzer import MAX_TOKEN_LENGTH
 from searchengine.index import (
     MAX_FIELDS,
     MAX_INDEX_BYTES,
@@ -558,6 +559,21 @@ def test_query_text_is_bounded_before_any_analysis(sample_index):
         with pytest.raises(ValueError, match=f"limited to {MAX_QUERY_LENGTH} characters"):
             call(too_long)
     assert sample_index.search("a" * MAX_QUERY_LENGTH) == []  # one token, too long to index
+
+
+def test_a_quoted_phrase_of_the_longest_words_fits_the_query_limit():
+    """MAX_QUERY_TERMS words of the longest kind, a space between each two
+    and the two quotes of a phrase make the longest query allowed. One
+    character more is refused."""
+    pairs = [chr(ord("a") + n % 26) + chr(ord("a") + n // 26) for n in range(MAX_QUERY_TERMS)]
+    words = [(pair * MAX_TOKEN_LENGTH)[:MAX_TOKEN_LENGTH] for pair in pairs]
+    phrase = '"' + " ".join(words) + '"'
+    assert len(phrase) == MAX_QUERY_LENGTH
+    index = make_index(" ".join(words), " ".join(reversed(words)))
+    assert len(index.parse(phrase).tokens) == MAX_QUERY_TERMS
+    assert [hit.doc_id for hit in index.search(phrase)] == ["1"]
+    with pytest.raises(ValueError, match=f"limited to {MAX_QUERY_LENGTH} characters"):
+        index.search(phrase + " ")
 
 
 @pytest.mark.parametrize(
