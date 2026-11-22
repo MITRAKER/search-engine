@@ -939,6 +939,18 @@ def test_attributes_by_computed_name(lookup):
         "obj.__dict__['x']",
         "table[name]",
         "obj.items[name]",
+        "vars(obj).get('x')",
+        "obj.__dict__.get(NAME, None)",
+        "'x' in vars(obj)",
+        "NAME not in obj.__dict__",
+        "obj.__dict__.pop('x', None)",
+        "obj.__dict__.update(x=1, y=value)",
+        "obj.__dict__.update({'x': 1, NAME: value})",
+        "vars(obj).items()",  # no name
+        "obj.__dict__.copy()",
+        "name in table",  # not a dict of attributes
+        "table.get(name)",
+        "obj.items.update(table)",
     ],
 )
 def test_attributes_by_fixed_name_are_fine(lookup):
@@ -951,6 +963,45 @@ def test_attributes_by_fixed_name_are_fine(lookup):
             return {lookup}
     """
     assert rules(source) == []
+
+
+@pytest.mark.parametrize(
+    ("lookup", "shown"),
+    [
+        ("vars(obj).get(name)", "vars(obj).get()"),
+        ("obj.__dict__.get(name, None)", "obj.__dict__.get()"),
+        ("locals().get(name)", "locals().get()"),
+        ("obj.__dict__.pop(name)", "obj.__dict__.pop()"),
+        ("vars(obj).setdefault(name, 1)", "vars(obj).setdefault()"),
+        ("vars(obj).__getitem__(name)", "vars(obj).__getitem__()"),
+        ("obj.__dict__.__contains__(name)", "obj.__dict__.__contains__()"),
+        ("obj.__dict__.__setitem__(name, 1)", "obj.__dict__.__setitem__()"),
+        ("obj.__dict__.__delitem__(name)", "obj.__dict__.__delitem__()"),
+        ("vars(obj).get(*names)", "vars(obj).get()"),
+        ("name in vars(obj)", "... in vars(obj)"),
+        ("name not in obj.__dict__", "... in obj.__dict__"),
+        ("'x' in vars(obj) is not name in vars(obj)", "... in vars(obj)"),
+        ("obj.__dict__.update(options)", "obj.__dict__.update()"),
+        ("obj.__dict__.update(**options)", "obj.__dict__.update()"),
+        ("obj.__dict__.update({name: 1})", "obj.__dict__.update()"),
+        ("obj.__dict__.update({'x': 1, **options})", "obj.__dict__.update()"),
+        ("obj.__dict__.update(options, x=1)", "obj.__dict__.update()"),
+    ],
+)
+def test_attribute_dicts_used_by_computed_name(lookup, shown):
+    source = f"def f(obj, name, names, options):\n    return {lookup}\n"
+    assert messages(source) == [f"JPL9 {shown} with a computed name"]
+
+
+def test_merging_computed_names_into_a_dict_of_attributes():
+    source = """
+        def f(obj, options):
+            obj.__dict__ |= options
+            obj.__dict__ |= {"x": 1}
+            obj.items |= options
+    """
+    assert found(source) == ["3 JPL9"]
+    assert messages(source) == ["JPL9 obj.__dict__ |= ... with a computed name"]
 
 
 def test_globals_lookup_is_shared_state_and_a_computed_name():

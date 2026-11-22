@@ -38,8 +38,12 @@ at a time:
     JPL9  no attribute found by a name computed at runtime: getattr,
           setattr, delattr, hasattr, inspect.getattr_static,
           operator.attrgetter and methodcaller, the __getattribute__ family,
-          and lookups in vars(), globals(), locals() or __dict__. A string
-          literal, or a module-level Final string, is a fixed name.
+          and keys of vars(), globals(), locals() or a __dict__, whether
+          looked up, tested with ``in``, set or deleted (``[key]``, get,
+          pop, setdefault and their dunder forms), or brought in by update
+          or ``|=``. A string literal, or a module-level Final string, is a
+          fixed name; update and ``|=`` need keyword arguments or a dict
+          display with fixed keys.
     JPL0  a file that cannot be read, parsed or checked. It is reported, and
           the run goes on to the other files.
 
@@ -145,9 +149,15 @@ NAME_ARGUMENT_FROM_END: Final = MappingProxyType(
     {"__getattribute__": 1, "__getattr__": 1, "__delattr__": 1, "__setattr__": 2}
 )
 NAMESPACES: Final = frozenset({"vars", "globals", "locals"})
+# The methods of a namespace dict whose first argument is a name.
+NAMESPACE_METHODS: Final = frozenset(
+    {"get", "pop", "setdefault", "__getitem__", "__contains__", "__setitem__", "__delitem__"}
+)
 
 FunctionNode: TypeAlias = ast.FunctionDef | ast.AsyncFunctionDef
 Comprehension: TypeAlias = ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp
+# JPL9: how a node uses a namespace dict: message template, what to show, keys.
+NamespaceUse: TypeAlias = tuple[str, ast.expr, list[ast.expr]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -781,6 +791,65 @@ def _attribute_names(call: ast.Call, imports: Mapping[str, str]) -> list[ast.exp
     return starred or call.args[max(position, 0) : position + 1]
 
 
+def _is_namespace(node: ast.expr, imports: Mapping[str, str]) -> bool:
+    """True for vars(...), globals(), locals() or ``x.__dict__``: dicts that
+    map names to the values of attributes or variables."""
+    if isinstance(node, ast.Call):
+        return dotted_name(node.func, imports) in NAMESPACES
+    return isinstance(node, ast.Attribute) and node.attr == "__dict__"
+
+
+def _keys_given(mapping: ast.expr) -> list[ast.expr]:
+    """The names that ``mapping`` brings to update() or |=: the keys of a
+    dict display (or what ** unpacks there), else the mapping itself."""
+    if not isinstance(mapping, ast.Dict):
+        return [mapping]
+    pairs = zip(mapping.keys, mapping.values, strict=True)
+    return [value if key is None else key for key, value in pairs]
+
+
+def _method_keys(call: ast.Call) -> list[ast.expr]:
+    """The names that a method of a namespace dict uses: the key of get,
+    pop, setdefault and the like, and the names that update() is given."""
+    method = call.func.attr if isinstance(call.func, ast.Attribute) else ""
+    if method in NAMESPACE_METHODS:
+        return call.args[:1]
+    if method != "update":
+        return []
+    unpacked = [keyword.value for keyword in call.keywords if keyword.arg is None]
+    return [*unpacked, *(key for arg in call.args for key in _keys_given(arg))]
+
+
+def _membership_keys(test: ast.Compare, imports: Mapping[str, str]) -> NamespaceUse | None:
+    """The keys that ``key in namespace`` (or ``not in``) looks up."""
+    keys = [test.left, *test.comparators[:-1]]
+    found = [
+        (key, namespace)
+        for key, operator, namespace in zip(keys, test.ops, test.comparators, strict=True)
+        if isinstance(operator, (ast.In, ast.NotIn)) and _is_namespace(namespace, imports)
+    ]
+    return ("... in {}", found[0][1], [key for key, _ in found]) if found else None
+
+
+def _namespace_keys(node: ast.AST, imports: Mapping[str, str]) -> NamespaceUse | None:
+    """How ``node`` uses vars(), globals(), locals() or a __dict__ by key,
+    if it does: a template for the message, what to show in it, and the
+    keys it uses."""
+    if isinstance(node, ast.Compare):
+        return _membership_keys(node, imports)
+    use: tuple[str, ast.expr, ast.expr, list[ast.expr]]
+    if isinstance(node, ast.Subscript):
+        use = ("{}[...]", node.value, node.value, [node.slice])
+    elif isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr):
+        use = ("{} |= ...", node.target, node.target, _keys_given(node.value))
+    elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        use = ("{}()", node.func.value, node.func, _method_keys(node))
+    else:
+        return None
+    template, namespace, shown, keys = use
+    return (template, shown, keys) if _is_namespace(namespace, imports) else None
+
+
 def check_attribute_access(node: ast.AST, context: Context) -> str | None:
     """JPL9: attributes found by a name computed at runtime."""
     module = context.module
@@ -788,12 +857,11 @@ def check_attribute_access(node: ast.AST, context: Context) -> str | None:
         names = _attribute_names(node, context.imports)
         if not all(_fixed_name(name, module) for name in names):
             return f"{ast.unparse(node.func)}() with a computed name"
-    if isinstance(node, ast.Subscript) and not _fixed_name(node.slice, module):
-        value = node.value
-        called = dotted_name(value.func, context.imports) if isinstance(value, ast.Call) else ""
-        if called in NAMESPACES or (isinstance(value, ast.Attribute) and value.attr == "__dict__"):
-            return f"{ast.unparse(value)}[...] with a computed name"
-    return None
+    used = _namespace_keys(node, context.imports)
+    if used is None or all(_fixed_name(key, module) for key in used[2]):
+        return None
+    template, shown, _ = used
+    return f"{template.format(ast.unparse(shown))} with a computed name"
 
 
 # ---------- running the checks ----------
