@@ -16,8 +16,11 @@ from .analyzer import MAX_TOKEN_LENGTH
 # letters, 1 edit for 3-5 letters and 2 edits for longer words.
 MAX_EDITS: Final = 2
 MAX_CANDIDATES: Final = 50
-# No indexed word is longer than the analyzer's longest token, so neither is
-# any word worth comparing. This also bounds edit_distance's work (JPL rule 2).
+# No indexed word is longer than the analyzer's longest token, so the
+# spelling index holds and compares words of at most this many characters,
+# which bounds edit_distance's work (JPL rule 2). A longer word is never
+# corrected, even when an indexed word is within the allowed edits of it.
+# The analyzer drops such words from queries anyway.
 MAX_WORD_LENGTH: Final = MAX_TOKEN_LENGTH
 
 
@@ -111,7 +114,8 @@ class SpellingIndex:
         Best means fewest edits, then the more common word, then
         alphabetical order, so the answer never depends on insertion order.
         At most ``MAX_CANDIDATES`` are returned (JPL rule 3). A word longer
-        than any indexed word can have has none.
+        than ``MAX_WORD_LENGTH`` gets none, even when an indexed word one or
+        two letters shorter is within the allowed edits of it.
         """
         _check_word(word)
         if len(word) > MAX_WORD_LENGTH:
@@ -126,8 +130,8 @@ class SpellingIndex:
         return [candidate for _, _, candidate in heapq.nsmallest(MAX_CANDIDATES, found)]
 
     def correct(self, word: str) -> str:
-        """Return the closest known word, or ``word`` itself if it is known
-        or nothing is close enough."""
+        """Return the closest known word, or ``word`` itself if it is known,
+        nothing is close enough, or it is longer than ``MAX_WORD_LENGTH``."""
         _check_word(word)
         if word in self.counts:
             return word
