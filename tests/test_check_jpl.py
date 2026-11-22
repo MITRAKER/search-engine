@@ -409,6 +409,22 @@ def test_calls_through_objects_are_left_to_review():
     assert rules(source) == []
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        # step is the wrapper, which calls record, which calls step.
+        "def traced(fn):\n    def wrapper(n):\n        record(n)\n        return fn(n)\n"
+        "    return wrapper\ndef record(n):\n    return step(n - 1)\n"
+        "@traced\ndef step(n):\n    return n\n",
+        # self.step is walk.
+        "class Walker:\n    def walk(self, n):\n        return self.step(n - 1)\n    step = walk\n",
+    ],
+)
+def test_calls_through_decorators_and_method_aliases_are_left_to_review(source):
+    # The checker's docstring and the coding standard list both as left to review.
+    assert rules(source) == []
+
+
 # ---------- JPL2: unbounded loops ----------
 
 

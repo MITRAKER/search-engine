@@ -445,9 +445,11 @@ whose test is a true constant; recursion is found by building a **call graph**
 (which function calls which, looking names up the way Python does, so a
 nested helper that calls itself is found) and searching it for cycles. One
 file cannot show everything: a call through an object passed in as an
-argument, or into another module, is left to code review, and the checker's
-docstring says so. Its tests show both sides for each rule: code it must
-catch, and code it must leave alone, because a checker that cries wolf gets
+argument, or into another module, is left to code review. So are calls
+through a decorator that wraps a function, or through a method's other name
+in a class body, which the checker does not follow, and its docstring lists
+all of these. Its tests show both sides for each rule: code it must catch,
+and code it must leave alone, because a checker that cries wolf gets
 switched off. One test runs it on this project's code.
 
 ### 3.3 CI/CD with GitHub Actions

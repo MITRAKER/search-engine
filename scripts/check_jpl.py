@@ -66,10 +66,13 @@ the path inside a target given on the command line counts, together with
 the target directory's own name: ``check_jpl.py tests`` checks test files,
 but code that happens to sit below some directory named tests is no test.
 
-What one file cannot show is left to review: calls through objects passed in
-as arguments, through properties, dunder methods and inheritance, and calls
-between files; whether a value built by a function call can change; and
-code written on purpose to slip past these checks.
+What one file cannot show, or this checker does not follow, is left to
+review: calls through objects passed in as arguments, through properties,
+dunder methods and inheritance; calls through a decorator that wraps a
+function (its name then means the wrapper, which may call back) and through
+a method's other name in a class body (step = walk); calls between files;
+whether a value built by a function call can change; and code written on
+purpose to slip past these checks.
 
 Usage:  python scripts/check_jpl.py searchengine scripts tests
 """
