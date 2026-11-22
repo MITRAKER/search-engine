@@ -17,7 +17,10 @@ at a time:
     JPL2  no loop that is unbounded by construction: no ``while True`` (or
           any other true constant, or ``not`` a false one), and no loop or
           comprehension over itertools.count, itertools.cycle,
-          itertools.repeat without a count, or iter(function, sentinel).
+          itertools.repeat without a count, or iter(function, sentinel),
+          also through enumerate, filter or itertools.islice with None as
+          its stop, or through map or zip when all their iterables are such
+          iterators.
     JPL4  no function longer than 60 lines.
     JPL6  no shared state that can change: no ``global`` or ``nonlocal``, no
           globals(), no changes to sys.modules or sys.path, and no function
@@ -611,7 +614,7 @@ def _always_true(test: ast.expr) -> bool:
     return isinstance(test, ast.Constant) and bool(test.value)
 
 
-def _endless(iterable: ast.expr, imports: Mapping[str, str]) -> str:
+def _endless_iterator(iterable: ast.expr, imports: Mapping[str, str]) -> str:
     """The name of an iterator that never stops, if ``iterable`` is one."""
     if not isinstance(iterable, ast.Call):
         return ""
@@ -620,6 +623,47 @@ def _endless(iterable: ast.expr, imports: Mapping[str, str]) -> str:
     if name in ENDLESS_ITERATORS or (name == "itertools.repeat" and not counted):
         return name
     return "iter(function, sentinel)" if name == "iter" and len(iterable.args) == 2 else ""
+
+
+def _wrapped(iterable: ast.expr, imports: Mapping[str, str]) -> list[ast.expr] | None:
+    """The iterables that ``iterable`` runs over, if it is a call that goes
+    on as long as all of them do: enumerate, filter, map, zip, or
+    itertools.islice with None as its stop. None for anything else, and
+    for a call with an argument unpacked with *, which could be anything."""
+    if not isinstance(iterable, ast.Call):
+        return None
+    args = iterable.args
+    if any(isinstance(arg, ast.Starred) for arg in args):
+        return None
+    name = dotted_name(iterable.func, imports)
+    if name == "enumerate":
+        return args[:1]
+    if name in ("filter", "map"):  # the first argument is a function
+        return args[1:]
+    if name == "zip":
+        return args
+    stop = args[1] if len(args) == 2 else args[2] if len(args) > 2 else None
+    no_stop = isinstance(stop, ast.Constant) and stop.value is None
+    return args[:1] if name == "itertools.islice" and no_stop else None
+
+
+def _endless(iterable: ast.expr, imports: Mapping[str, str]) -> str:
+    """The name of an iterator that never stops, if ``iterable`` is one or
+    runs over them alone (see _wrapped), like enumerate(itertools.cycle(xs))
+    or zip(itertools.count(), itertools.count(1))."""
+    names: list[str] = []
+    stack = [iterable]
+    while stack:  # bounded by the size of the expression
+        part = stack.pop()
+        inner = _wrapped(part, imports)
+        if inner:
+            stack.extend(reversed(inner))
+            continue
+        name = "" if inner is not None else _endless_iterator(part, imports)
+        if not name:
+            return ""
+        names.append(name)
+    return names[0]
 
 
 def check_loop(node: ast.AST, context: Context) -> str | None:

@@ -448,6 +448,43 @@ def test_loops_over_bounded_iterators_are_fine(iterable):
     assert rules(f"import itertools\ndef f(xs):\n    for _ in {iterable}:\n        pass\n") == []
 
 
+@pytest.mark.parametrize(
+    ("iterable", "name"),
+    [
+        ("enumerate(itertools.cycle(xs))", "itertools.cycle"),
+        ("zip(itertools.count(), itertools.count(1))", "itertools.count"),
+        ("map(str, itertools.count())", "itertools.count"),
+        ("map(pow, itertools.count(), itertools.repeat(2))", "itertools.count"),
+        ("filter(None, itertools.repeat(0))", "itertools.repeat"),
+        ("itertools.islice(itertools.count(), None)", "itertools.count"),
+        ("itertools.islice(itertools.cycle(xs), 2, None)", "itertools.cycle"),
+        ("enumerate(zip(iter(int, 1), itertools.count()))", "iter(function, sentinel)"),
+    ],
+)
+def test_loops_over_endless_iterators_inside_others(iterable, name):
+    source = f"import itertools\ndef f(xs):\n    for _ in {iterable}:\n        pass\n"
+    assert messages(source) == [f"JPL2 loop has no upper bound (for over {name})"]
+
+
+@pytest.mark.parametrize(
+    "iterable",
+    [
+        "enumerate(xs)",
+        "filter(None, xs)",
+        "zip(itertools.count(), xs)",  # zip stops with the shortest
+        "map(pow, xs, itertools.repeat(2))",  # so does map
+        "itertools.islice(itertools.count(), 10)",
+        "itertools.islice(itertools.count(), 0, n)",
+        "zip(*streams)",  # what * unpacks cannot be seen
+        "zip()",
+        "sorted(itertools.islice(itertools.count(), 3))",
+    ],
+)
+def test_loops_over_iterators_that_stop_are_fine(iterable):
+    source = f"import itertools\ndef f(xs, n, streams):\n    for _ in {iterable}:\n        pass\n"
+    assert rules(source) == []
+
+
 def test_comprehensions_and_async_loops_are_checked():
     source = """
         import itertools
