@@ -81,6 +81,93 @@ def test_recursion_through_the_class_name():
     assert messages(source) == ["JPL1 Tree.walk is recursive", "JPL1 Tree.depth is recursive"]
 
 
+def test_recursion_through_type_of_self():
+    source = """
+        class Tree:
+            def walk(self, n):
+                return 0 if n == 0 else type(self).walk(self, n - 1)
+    """
+    assert messages(source) == ["JPL1 Tree.walk is recursive"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "type(self).size(self)",  # another method
+        "type(other).walk(other, n - 1)",  # the class of something else
+        "type(self, n).walk(self, n - 1)",  # not type(self)
+    ],
+)
+def test_type_of_self_reaches_only_the_method_it_names(call):
+    source = f"""
+        class Tree:
+            def walk(self, other, n):
+                return {call}
+
+            def size(self):
+                return 1
+    """
+    assert rules(source) == []
+
+
+@pytest.mark.parametrize(
+    ("call", "recursive"),
+    [
+        ("Outer.Inner.depth(n - 1)", ["Outer.Inner.depth"]),
+        ("cls.Leaf.depth(n - 1)", ["Outer.Inner.depth", "Outer.Inner.Leaf.depth"]),
+    ],
+)
+def test_recursion_through_a_nested_class_by_its_dotted_name(call, recursive):
+    source = f"""
+        class Outer:
+            class Inner:
+                @classmethod
+                def depth(cls, n):
+                    return 0 if n == 0 else {call}
+
+                class Leaf:
+                    @staticmethod
+                    def depth(n):
+                        return Outer.Inner.depth(n)
+    """
+    assert messages(source) == [f"JPL1 {name} is recursive" for name in recursive]
+
+
+def test_recursion_through_the_constructor_of_a_nested_class():
+    source = """
+        class Outer:
+            class Node:
+                def __init__(self, depth):
+                    self.child = Outer.Node(depth - 1) if depth else None
+    """
+    assert messages(source) == ["JPL1 Outer.Node.__init__ is recursive"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "Outer.Inner.size(n - 1)",  # another method of the nested class
+        "Outer.depth(n - 1)",  # Outer has no method depth
+        "Outer.Missing.depth(n - 1)",  # no such nested class
+        "outer.Inner.depth(n - 1)",  # an argument that has an attribute Inner
+        "Outer.Inner.depth.cache(n - 1)",  # an attribute of the method
+    ],
+)
+def test_a_dotted_name_reaches_only_the_class_it_names(call):
+    source = f"""
+        class Outer:
+            class Inner:
+                @staticmethod
+                def depth(n, outer=None):
+                    return 0 if n == 0 else {call}
+
+                @staticmethod
+                def size(n):
+                    return n
+    """
+    assert rules(source) == []
+
+
 @pytest.mark.parametrize(
     "construct", ["Node(depth - 1)", "type(self)(depth - 1)", "self.make(depth - 1)"]
 )

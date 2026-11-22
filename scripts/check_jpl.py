@@ -10,7 +10,8 @@ at a time:
           Python looks names up (so nested functions count, and inside a
           lambda or a comprehension its parameters and variables hide a
           function of the same name), through self, cls and type(self),
-          through ClassName.method, and from ClassName(...) or cls(...) to
+          through ClassName.method and Outer.Inner.method, and from
+          ClassName(...), Outer.Inner(...), cls(...) or type(self)(...) to
           __init__. A call inside a lambda counts as a call made by the
           function that holds the lambda.
     JPL2  no loop that is unbounded by construction: no ``while True`` (or
@@ -420,22 +421,39 @@ def _is_type_of_self(node: ast.AST) -> bool:
     )
 
 
+def _class_named(node: ast.expr, place: Place, module: Module) -> str:
+    """The qualified name of the class of this file that ``node`` names at
+    ``place``: a class by its name, a nested class by its dotted path (like
+    Outer.Inner), or, in a method, cls or type(self). "" for anything else."""
+    attributes: list[str] = []
+    while isinstance(node, ast.Attribute):  # bounded by the depth of the expression
+        attributes.append(node.attr)
+        node = node.value
+    if place.owner and (_is_name(node, "cls") or _is_type_of_self(node)):
+        path = place.owner.removesuffix(".")
+    elif isinstance(node, ast.Name):
+        path = _resolve(node.id, place, module)
+    else:
+        return ""
+    for attribute in reversed(attributes):  # bounded by the depth of the expression
+        path = f"{path}.{attribute}" if path in module.classes else ""
+    return path if path in module.classes else ""
+
+
 def _callee(func: ast.expr, place: Place, module: Module) -> str:
     """The qualified name of the function or method a call at ``place``
-    runs, or "" if this file cannot tell."""
-    owner = place.owner
-    if owner and (_is_name(func, "cls") or _is_type_of_self(func)):
-        return f"{owner}__init__"
+    runs, or "" if this file cannot tell. Calling a class runs __init__."""
+    called_class = _class_named(func, place, module)
+    if called_class:
+        return f"{called_class}.__init__"
     if isinstance(func, ast.Name):
-        target = _resolve(func.id, place, module)
-        return f"{target}.__init__" if target in module.classes else target
-    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-        base = func.value.id
-        if owner and base in ("self", "cls"):
-            return f"{owner}{func.attr}"
-        target = _resolve(base, place, module)
-        return f"{target}.{func.attr}" if target in module.classes else ""
-    return ""
+        return _resolve(func.id, place, module)
+    if not isinstance(func, ast.Attribute):
+        return ""
+    if place.owner and _is_name(func.value, "self"):
+        return f"{place.owner}{func.attr}"
+    owner = _class_named(func.value, place, module)
+    return f"{owner}.{func.attr}" if owner else ""
 
 
 def call_graph(module: Module) -> dict[str, set[str]]:
