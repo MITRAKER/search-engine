@@ -1,4 +1,5 @@
 import math
+from collections.abc import Callable
 
 import pytest
 from hypothesis import example, given
@@ -6,7 +7,9 @@ from hypothesis import strategies as st
 
 from searchengine import bm25_idf, bm25_tf, tfidf_idf, tfidf_tf
 from searchengine.scoring import (
+    DEFAULT_K1,
     JAVA_INT_MAX,
+    JAVA_LONG_MAX,
     MAX_FIELD_WEIGHT,
     MAX_K1,
     MIN_FIELD_WEIGHT,
@@ -107,6 +110,109 @@ def test_tfidf_tf_rejects_bad_counts(bad):
         tfidf_tf(bad)
 
 
+@pytest.mark.parametrize("bad", ["1", None, True])
+def test_statistics_and_parameters_must_be_numbers(bad):
+    """A bool is not a number here, as everywhere else in the package."""
+    calls: list[Callable[[], object]] = [
+        lambda: bm25_idf(bad, 1),
+        lambda: bm25_idf(10, bad),
+        lambda: tfidf_idf(bad, 1),
+        lambda: tfidf_tf(bad),
+        lambda: bm25_tf(bad, 1, 1),
+        lambda: bm25_tf(1, bad, 1),
+        lambda: bm25_tf(1, 1, bad),
+        lambda: bm25_tf(1, 1, 1, k1=bad),
+        lambda: check_bm25_params(1.2, bad),
+    ]
+    for call in calls:
+        with pytest.raises(TypeError, match="must be"):
+            call()
+
+
+# ---------- the limits Lucene's Java types set ----------
+
+HUGE = 10**400  # far beyond the largest float
+
+
+@pytest.mark.parametrize(
+    ("call", "problem"),
+    [
+        pytest.param(lambda: bm25_idf(HUGE, 1), "df", id="bm25_idf-N"),
+        pytest.param(lambda: bm25_idf(10, HUGE), "df", id="bm25_idf-df"),
+        pytest.param(lambda: tfidf_idf(HUGE, 1), "df", id="tfidf_idf-N"),
+        pytest.param(lambda: tfidf_idf(10, HUGE), "df", id="tfidf_idf-df"),
+        pytest.param(lambda: tfidf_tf(HUGE), "tf", id="tfidf_tf"),
+        pytest.param(lambda: bm25_tf(HUGE, 1, 1), "statistics", id="bm25_tf-tf"),
+        pytest.param(lambda: bm25_tf(1, HUGE, 1), "statistics", id="bm25_tf-dl"),
+        pytest.param(lambda: bm25_tf(1, 1, HUGE), "statistics", id="bm25_tf-avgdl"),
+        pytest.param(lambda: bm25_tf(1, 1, 1, k1=HUGE), "k1", id="bm25_tf-k1"),
+        pytest.param(lambda: check_bm25_params(HUGE, 0.75), "k1", id="check_bm25_params-k1"),
+        pytest.param(lambda: check_bm25_params(1.2, HUGE), "b", id="check_bm25_params-b"),
+        pytest.param(lambda: lucene_length(HUGE), "length", id="lucene_length"),
+        pytest.param(
+            lambda: lucene_weighted_length({"body": HUGE}, {"body": 1.0}),
+            "length",
+            id="lucene_weighted_length-length",
+        ),
+        pytest.param(
+            lambda: lucene_weighted_length({"body": 3}, {"body": HUGE}),
+            "weight",
+            id="lucene_weighted_length-weight",
+        ),
+        pytest.param(
+            lambda: lucene_weighted_total({"body": HUGE}, {"body": 1.0}),
+            "total lengths",
+            id="lucene_weighted_total-total",
+        ),
+        pytest.param(
+            # Times the weight, this total used to overflow into infinity.
+            lambda: lucene_weighted_total({"body": 10**306}, {"body": 1000.0}),
+            "total lengths",
+            id="lucene_weighted_total-product",
+        ),
+        pytest.param(
+            lambda: lucene_weighted_total({"body": 3}, {"body": HUGE}),
+            "weight",
+            id="lucene_weighted_total-weight",
+        ),
+    ],
+)
+def test_huge_numbers_get_a_value_error_not_an_overflow_error(call, problem):
+    """Limits are compared before any conversion to float, which raises
+    OverflowError for an int this large."""
+    with pytest.raises(ValueError, match=problem):
+        call()
+
+
+def test_counts_and_frequencies_stop_at_the_largest_java_int():
+    assert bm25_idf(JAVA_INT_MAX, 1) > bm25_idf(JAVA_INT_MAX, JAVA_INT_MAX) > 0
+    assert tfidf_idf(JAVA_INT_MAX, 1) == pytest.approx(math.log(JAVA_INT_MAX))
+    assert tfidf_tf(JAVA_INT_MAX) == pytest.approx(math.log1p(JAVA_INT_MAX))
+    assert 0 < bm25_tf(JAVA_INT_MAX, JAVA_INT_MAX, 1) < DEFAULT_K1 + 1
+    calls: list[Callable[[], object]] = [
+        lambda: bm25_idf(JAVA_INT_MAX + 1, 1),
+        lambda: tfidf_idf(JAVA_INT_MAX + 1, 1),
+        lambda: tfidf_tf(JAVA_INT_MAX + 1),
+        lambda: bm25_tf(JAVA_INT_MAX + 1, 1, 1),
+        lambda: bm25_tf(1, JAVA_INT_MAX + 1, 1),
+        lambda: lucene_length(JAVA_INT_MAX + 1),
+    ]
+    for call in calls:
+        with pytest.raises(ValueError, match=str(JAVA_INT_MAX)):
+            call()
+
+
+def test_total_lengths_stop_at_the_largest_java_long():
+    """Lucene adds weighted totals into a Java long, and casting a double to
+    a long in Java stops at the largest long."""
+    assert bm25_tf(1, 1, JAVA_LONG_MAX) > 0
+    assert lucene_weighted_total({"body": JAVA_LONG_MAX}, {"body": 1000.0}) == JAVA_LONG_MAX
+    with pytest.raises(ValueError, match="avgdl"):
+        bm25_tf(1, 1, JAVA_LONG_MAX + 1)
+    with pytest.raises(ValueError, match="total lengths"):
+        lucene_weighted_total({"body": JAVA_LONG_MAX + 1}, {"body": 1.0})
+
+
 # ---------- Lucene's one-byte document lengths ----------
 
 
@@ -197,6 +303,13 @@ def test_float32_overflows_to_infinity_like_java():
     assert float32(1e39) == math.inf
     assert float32(-1e39) == -math.inf
     assert float32(math.inf) == math.inf
+
+
+@pytest.mark.parametrize("big", [10**39, HUGE])
+def test_float32_turns_ints_too_large_for_it_into_infinity(big):
+    """struct refuses such an int with struct.error, not OverflowError."""
+    assert float32(big) == math.inf
+    assert float32(-big) == -math.inf
 
 
 # ---------- combined_fields: weighted lengths and totals ----------

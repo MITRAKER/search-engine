@@ -50,11 +50,11 @@ from .scoring import (
     _lucene_norm_inverses,
     _lucene_weight,
     _lucene_weighted_lengths,
+    _tfidf_tf,
     bm25_idf,
     check_bm25_params,
     lucene_weighted_total,
     tfidf_idf,
-    tfidf_tf,
 )
 from .spelling import SpellingIndex
 
@@ -177,6 +177,12 @@ def normalize_document(doc: Mapping[str, Any]) -> dict[str, str]:
     return stored
 
 
+_FIELD_WEIGHTS_RULE: Final = (
+    f"field weights must be numbers from {MIN_FIELD_WEIGHT:g} to {MAX_FIELD_WEIGHT:g},"
+    " for at least one field"
+)
+
+
 def resolve_field_weights(
     fields: Sequence[str], field_weights: Mapping[str, float] | None
 ) -> dict[str, float]:
@@ -195,19 +201,24 @@ def resolve_field_weights(
     unknown = set(field_weights) - set(names)
     if unknown:
         raise ValueError(f"unknown fields {sorted(unknown, key=str)}; fields are {list(names)}")
-    weights: dict[str, float] = {}
-    for field in names:
-        if field in field_weights:
-            weight = field_weights[field]
-            if isinstance(weight, bool) or not isinstance(weight, (int, float)):
-                raise TypeError(f"the weight of {field!r} must be a number")
-            weights[field] = float(weight)
-    if not weights or not all(MIN_FIELD_WEIGHT <= w <= MAX_FIELD_WEIGHT for w in weights.values()):
-        raise ValueError(
-            f"field weights must be numbers from {MIN_FIELD_WEIGHT:g} to {MAX_FIELD_WEIGHT:g},"
-            " for at least one field"
-        )
+    weights = {
+        field: _field_weight(field, field_weights[field])
+        for field in names
+        if field in field_weights
+    }
+    if not weights:
+        raise ValueError(_FIELD_WEIGHTS_RULE)
     return weights
+
+
+def _field_weight(field: str, weight: object) -> float:
+    """Check one weight. It is compared with the limits before it becomes a
+    float, so even a huge int gets the ValueError, not an OverflowError."""
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+        raise TypeError(f"the weight of {field!r} must be a number")
+    if not MIN_FIELD_WEIGHT <= weight <= MAX_FIELD_WEIGHT:
+        raise ValueError(_FIELD_WEIGHTS_RULE)
+    return float(weight)
 
 
 def _check_query(query: object) -> None:
@@ -679,7 +690,7 @@ class InvertedIndex:
     ) -> float:
         """The tf part of TF-IDF, or of BM25 with exact lengths, in 64-bit floats."""
         if options.ranker == "tfidf":
-            return tfidf_tf(tf)
+            return _tfidf_tf(tf)
         return _bm25_tf(tf, self._exact_length(doc_id, weights), avgdl, options.k1, options.b)
 
     def _prepare(

@@ -21,6 +21,7 @@ from searchengine.index import (
     split_phrase,
 )
 from searchengine.scoring import (
+    JAVA_INT_MAX,
     MAX_FIELD_WEIGHT,
     MAX_K1,
     MIN_FIELD_WEIGHT,
@@ -141,6 +142,8 @@ def test_shorter_documents_win_ties_on_frequency():
         {"title": MAX_FIELD_WEIGHT * 2},
         {"title": math.inf},
         {"title": math.nan},
+        {"title": 10**400},  # compared before it becomes a float: no OverflowError
+        {"title": -(10**400)},
     ],
 )
 def test_invalid_field_weights(weights):
@@ -408,6 +411,21 @@ def test_a_phrase_idf_is_the_sum_of_its_terms_32_bit_idfs():
     assert part.idf != float32(bm25_idf(3, 1) + bm25_idf(3, 3))
 
 
+@pytest.mark.parametrize("ranker", ["bm25", "tfidf"])
+def test_weighted_frequencies_may_pass_the_largest_java_int(ranker):
+    """bm25_tf and tfidf_tf take at most JAVA_INT_MAX, like Lucene's counts,
+    but a field-weighted frequency is not a count: 2.2 million matches at
+    weight 1000 are 2.2 billion, and the index must still score them."""
+    index = make_index("cat", "dog")
+    index.postings["cat"]["1"]["body"] = list(range(2_200_000))
+    options = SearchOptions(ranker=ranker)
+    [part] = index.explain("cat", "1", options=options, field_weights={"body": 1000.0})
+    assert part.tf == 2_200_000_000 > JAVA_INT_MAX
+    assert part.idf == pytest.approx(math.log(2))
+    tf_part = math.log1p(part.tf) if ranker == "tfidf" else 2.2  # BM25 saturates at k1 + 1
+    assert part.score == pytest.approx(part.idf * tf_part)
+
+
 # ---------- ranking on the sample dataset ----------
 
 
@@ -469,7 +487,13 @@ def test_k_must_be_an_int(sample_index, k):
 
 @pytest.mark.parametrize(
     "options",
-    [SearchOptions(k1=math.inf), SearchOptions(k1=-1), SearchOptions(b=1.5), SearchOptions(b=-0.1)],
+    [
+        SearchOptions(k1=math.inf),
+        SearchOptions(k1=-1),
+        SearchOptions(k1=10**400),  # no OverflowError either
+        SearchOptions(b=1.5),
+        SearchOptions(b=-0.1),
+    ],
 )
 def test_bm25_parameters_are_checked_before_scoring(options):
     """Checked up front, even when nothing matches (k1 = inf would give NaN)."""
