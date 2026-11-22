@@ -1,6 +1,7 @@
 import itertools
 import json
 import math
+import re
 import tracemalloc
 from collections.abc import Callable
 from pathlib import Path
@@ -29,6 +30,7 @@ from searchengine.scoring import (
     lucene_weighted_length,
     lucene_weighted_total,
 )
+from searchengine.spelling import MAX_WORD_LENGTH
 from tests.helpers import make_index
 
 # ---------- indexing ----------
@@ -798,12 +800,25 @@ def test_load_accepts_the_longest_document_id(tmp_path):
         # Too deep for json, or, where the stack is large enough to parse it
         # (Python 3.14 measures it), not an index: an error either way.
         "[" * 100_000 + "]" * 100_000,
+        # Fields have the limits an index gives them. These files are
+        # otherwise consistent, so only that check can catch them.
+        json.dumps({**EMPTY_INDEX_FILE, "fields": [""]}),
+        json.dumps({**EMPTY_INDEX_FILE, "fields": [["body"]]}),  # a list cannot be hashed
+        json.dumps({**EMPTY_INDEX_FILE, "fields": [f"f{n}" for n in range(MAX_FIELDS + 1)]}),
+        # Spelling entries are checked as they are loaded.
+        index_file(spelling={"cat": 1.0}),
+        index_file(spelling={"cat": 0}),
+        index_file(spelling={"w" * (MAX_WORD_LENGTH + 1): 1}),
+        # Python refuses to read an int of more than 4300 digits, with a
+        # ValueError that is not a JSONDecodeError.
+        '{"format": 2, "fields": ' + "1" * 5000 + "}",
     ],
 )
 def test_load_rejects_bad_files(tmp_path, content):
+    """Every bad file raises the same ValueError, which names the file."""
     path = tmp_path / "bad.json"
     path.write_text(content)
-    with pytest.raises(ValueError, match=r"index file|corrupt"):
+    with pytest.raises(ValueError, match=f"^{re.escape(str(path))} is (corrupt|not a version 2)"):
         InvertedIndex.load(path)
 
 

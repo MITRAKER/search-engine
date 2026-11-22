@@ -304,9 +304,11 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_TEXT_LENGTH
 
 
-def _check_index_data(data: object, path: str | Path) -> dict[str, Any]:
+def _check_index_data(data: object, path: str | Path) -> tuple[dict[str, Any], SpellingIndex]:
     """Check a loaded index file completely, so a bad file fails here and
-    not later, deep inside a search (JPL rule 7)."""
+    not later, deep inside a search (JPL rule 7). Every problem raises the
+    same ValueError, naming the file. The spelling counts are checked as
+    the spelling index is rebuilt from them, so that is returned too."""
     expected = {
         "fields": list,
         "docs": dict,
@@ -319,16 +321,21 @@ def _check_index_data(data: object, path: str | Path) -> dict[str, Any]:
     for key, kind in expected.items():
         if not isinstance(data.get(key), kind):
             raise _corrupt(path, f"{key!r} should be a {kind.__name__}")
-    fields = data["fields"]
-    if not fields or len(set(fields)) != len(fields) or not all(isinstance(f, str) for f in fields):
-        raise _corrupt(path, "'fields' should hold distinct names")
+    try:
+        fields = check_field_names(data["fields"])  # the limits an index puts on them
+    except (TypeError, ValueError) as error:
+        raise _corrupt(path, str(error)) from error
     _check_documents(data["docs"], data["field_lengths"], fields, path)
     _check_postings(data["postings"], data["field_lengths"], set(fields), path)
-    return data
+    try:
+        spelling = SpellingIndex.from_counts(data["spelling"])
+    except ValueError as error:
+        raise _corrupt(path, str(error)) from error
+    return data, spelling
 
 
 def _check_documents(
-    docs: dict[str, Any], lengths: dict[str, Any], fields: list[str], path: str | Path
+    docs: dict[str, Any], lengths: dict[str, Any], fields: tuple[str, ...], path: str | Path
 ) -> None:
     if set(docs) != set(lengths):
         raise _corrupt(path, "documents and lengths disagree")
@@ -799,16 +806,16 @@ class InvertedIndex:
             raise _corrupt(path, "not valid UTF-8") from error
         try:
             raw = json.loads(text)
-        except json.JSONDecodeError as error:
-            raise _corrupt(path, f"invalid JSON: {error.msg}") from error
+        except ValueError as error:  # bad JSON, or a number too long for Python to read
+            raise _corrupt(path, f"invalid JSON: {error}") from error
         except RecursionError as error:  # json gives up on very deep nesting this way
             raise _corrupt(path, "the JSON is nested too deeply") from error
-        data = _check_index_data(raw, path)
+        data, spelling = _check_index_data(raw, path)
         index = cls(data["fields"])
         index.docs = data["docs"]
         index.field_lengths = data["field_lengths"]
         index.postings = data["postings"]
-        index.spelling = SpellingIndex.from_counts(data["spelling"])
+        index.spelling = spelling
         for lengths in index.field_lengths.values():
             index._count_lengths(lengths)
         return index
