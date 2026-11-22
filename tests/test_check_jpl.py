@@ -789,6 +789,39 @@ def test_code_loaded_at_runtime(call, how):
 
 
 @pytest.mark.parametrize(
+    ("use", "how"),
+    [
+        ("list(map(importlib.import_module, names))", "importlib.import_module"),
+        ("list(map(import_module, names))", "importlib.import_module"),
+        ("loader = importlib.import_module", "importlib.import_module"),
+        ("functools.partial(runpy.run_path, name)()", "runpy.run_path"),
+        ("RUNNERS = (runpy.run_module,)", "runpy.run_module"),
+        ("run = spec.loader.exec_module", "exec_module"),
+    ],
+)
+def test_a_code_loader_used_as_a_value_loads_code_at_runtime(use, how):
+    source = f"""
+        import functools
+        import importlib
+        import runpy
+        from importlib import import_module
+
+        def f(name, names, spec):
+            {use}
+    """
+    assert messages(source) == [f"JPL8 code loaded at runtime via {how}"]
+
+
+@pytest.mark.parametrize(
+    "use",
+    ["importlib.util.find_spec(name)", "spec.loader", "importlib.metadata.version(name)"],
+)
+def test_other_parts_of_importlib_load_no_code(use):
+    source = f"import importlib\ndef f(name, spec):\n    return {use}\n"
+    assert rules(source) == []
+
+
+@pytest.mark.parametrize(
     "use", ["re.compile('a')", "ast.literal_eval('1')", "getattr(obj, 'compile', None)"]
 )
 def test_lookalikes_are_not_dynamic_code(use):
@@ -911,6 +944,9 @@ def test_every_check_looks_imports_up_the_same_way():
         "vars(obj)[name]",
         "obj.__dict__[name]",
         "locals()[name]",
+        "inspect.getattr_static(obj, attr=name)",
+        "inspect.getattr_static(obj, **pair)",
+        "operator.attrgetter(*names)",
     ],
 )
 def test_attributes_by_computed_name(lookup):
@@ -951,11 +987,15 @@ def test_attributes_by_computed_name(lookup):
         "name in table",  # not a dict of attributes
         "table.get(name)",
         "obj.items.update(table)",
+        "inspect.getattr_static(obj, attr='x')",
+        "inspect.getattr_static(obj, 'x', default=value)",
+        "operator.methodcaller('format', **table)",  # keywords for the method, not a name
+        "sorted(table, key=operator.attrgetter('x'))",
     ],
 )
 def test_attributes_by_fixed_name_are_fine(lookup):
     source = f"""
-        import operator
+        import inspect, operator
 
         NAME: Final = "x"
 
@@ -963,6 +1003,30 @@ def test_attributes_by_fixed_name_are_fine(lookup):
             return {lookup}
     """
     assert rules(source) == []
+
+
+@pytest.mark.parametrize(
+    ("use", "shown"),
+    [
+        ("functools.reduce(getattr, name.split('.'), obj)", "getattr"),
+        ("lookup = getattr", "getattr"),
+        ("list(map(hasattr, objs, names))", "hasattr"),
+        ("functools.partial(builtins.setattr, obj)", "builtins.setattr"),
+        ("functools.partial(inspect.getattr_static, obj)", "inspect.getattr_static"),
+        ("sorted(objs, key=operator.attrgetter)", "operator.attrgetter"),
+        ("list(map(operator.methodcaller, names))", "operator.methodcaller"),
+        ("list(map(obj.__getattribute__, names))", "obj.__getattribute__"),
+        ("functools.partial(object.__setattr__, obj)", "object.__setattr__"),
+    ],
+)
+def test_a_function_that_finds_attributes_by_name_used_as_a_value(use, shown):
+    source = f"""
+        import builtins, functools, inspect, operator
+
+        def f(obj, objs, name, names):
+            {use}
+    """
+    assert messages(source) == [f"JPL9 {shown} used as a value can take a computed name"]
 
 
 @pytest.mark.parametrize(

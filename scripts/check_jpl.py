@@ -32,18 +32,20 @@ at a time:
           keep their tables of cases.
     JPL8  no code made or loaded at runtime: no eval, exec, compile or
           __import__ (also under another name or through builtins), no
-          importlib.import_module, runpy or exec_module; and no
-          monkey-patching, that is, setting or deleting an attribute of
-          something imported.
+          importlib.import_module, runpy, exec_module or load_module,
+          whether called or used as a value; and no monkey-patching, that
+          is, setting or deleting an attribute of something imported.
     JPL9  no attribute found by a name computed at runtime: getattr,
           setattr, delattr, hasattr, inspect.getattr_static,
-          operator.attrgetter and methodcaller, the __getattribute__ family,
-          and keys of vars(), globals(), locals() or a __dict__, whether
-          looked up, tested with ``in``, set or deleted (``[key]``, get,
-          pop, setdefault and their dunder forms), or brought in by update
-          or ``|=``. A string literal, or a module-level Final string, is a
-          fixed name; update and ``|=`` need keyword arguments or a dict
-          display with fixed keys.
+          operator.attrgetter and methodcaller and the __getattribute__
+          family, called with a computed name (also by keyword, as in
+          attr=) or used as a value, since whoever calls one later can pass
+          any name; and keys of vars(), globals(), locals() or a __dict__,
+          whether looked up, tested with ``in``, set or deleted (``[key]``,
+          get, pop, setdefault and their dunder forms), or brought in by
+          update or ``|=``. A string literal, or a module-level Final
+          string, is a fixed name; update and ``|=`` need keyword arguments
+          or a dict display with fixed keys.
     JPL0  a file that cannot be read, parsed or checked. It is reported, and
           the run goes on to the other files.
 
@@ -148,6 +150,11 @@ NAME_ARGUMENT: Final = MappingProxyType(
 NAME_ARGUMENT_FROM_END: Final = MappingProxyType(
     {"__getattribute__": 1, "__getattr__": 1, "__delattr__": 1, "__setattr__": 2}
 )
+# The functions that can also take the name by keyword, and the keyword.
+NAME_KEYWORD: Final = MappingProxyType({"inspect.getattr_static": "attr"})
+# Every function that looks attributes up by name: used as a value, it can
+# later be called with any name.
+NAME_FINDERS: Final = frozenset({*NAME_ARGUMENT, "operator.attrgetter"})
 NAMESPACES: Final = frozenset({"vars", "globals", "locals"})
 # The methods of a namespace dict whose first argument is a name.
 NAMESPACE_METHODS: Final = frozenset(
@@ -216,13 +223,15 @@ AT_MODULE_LEVEL: Final = Place(None)
 @dataclass(frozen=True, slots=True)
 class Context:
     """What the checks of one node need: its file, where it runs, the
-    imported names it sees there, and its level, "module" or "class" for a
-    statement that runs at module level or in a class body, else ""."""
+    imported names it sees there, its level ("module" or "class" for a
+    statement that runs at module level or in a class body, else ""), and
+    whether it is the function that a call calls."""
 
     module: Module
     place: Place
     imports: Mapping[str, str]
     level: str
+    called: bool
 
 
 # ---------- reading a file ----------
@@ -752,13 +761,29 @@ def _patched(node: ast.AST, imports: Mapping[str, str]) -> str:
     return ast.unparse(node) if imported else ""
 
 
+def _referred_code(node: ast.AST, context: Context) -> str:
+    """The code runner or loader that ``node`` refers to, if it does: eval
+    and the like wherever they appear, and importlib.import_module, runpy
+    and exec_module when they are not called on the spot but used as a
+    value, which runs them later (a call is reported as a call)."""
+    if not isinstance(node, (ast.Name, ast.Attribute)) or not isinstance(node.ctx, ast.Load):
+        return ""
+    name = dotted_name(node, context.imports)
+    if name in DYNAMIC_CODE:
+        return name
+    if context.called:
+        return ""
+    if isinstance(node, ast.Attribute) and node.attr in LOADER_METHODS:
+        return node.attr
+    return name if name in CODE_LOADERS else ""
+
+
 def check_dynamic_code(node: ast.AST, context: Context) -> str | None:
     """JPL8: code made or loaded at runtime, and monkey-patching."""
-    if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load):
-        name = dotted_name(node, context.imports)
-        if name in DYNAMIC_CODE:
-            return f"dynamic code via {name}"
-    loader = _code_loader(node, context.imports) if isinstance(node, ast.Call) else ""
+    referred = _referred_code(node, context)
+    if referred in DYNAMIC_CODE:
+        return f"dynamic code via {referred}"
+    loader = _code_loader(node, context.imports) if isinstance(node, ast.Call) else referred
     if loader:
         return f"code loaded at runtime via {loader}"
     patched = _patched(node, context.imports)
@@ -777,18 +802,36 @@ def _fixed_name(node: ast.expr, module: Module) -> bool:
 
 def _attribute_names(call: ast.Call, imports: Mapping[str, str]) -> list[ast.expr]:
     """The arguments of ``call`` that name an attribute to look up, [] if it
-    looks nothing up. An argument unpacked with * could hold the name."""
+    looks nothing up. Every argument of operator.attrgetter is a name. An
+    argument unpacked with * could hold the name. inspect.getattr_static can
+    also take it by keyword, as attr= or unpacked with **; the others take
+    it only by position."""
     name = dotted_name(call.func, imports)
     if name == "operator.attrgetter":
-        return call.args
+        return [*call.args, *(keyword.value for keyword in call.keywords)]
     if name in NAME_ARGUMENT:
         position = NAME_ARGUMENT[name]
     elif isinstance(call.func, ast.Attribute) and call.func.attr in NAME_ARGUMENT_FROM_END:
         position = len(call.args) - NAME_ARGUMENT_FROM_END[call.func.attr]
     else:
         return []
-    starred: list[ast.expr] = [arg for arg in call.args if isinstance(arg, ast.Starred)]
-    return starred or call.args[max(position, 0) : position + 1]
+    passed: list[ast.expr] = [arg for arg in call.args if isinstance(arg, ast.Starred)]
+    if name in NAME_KEYWORD:
+        passed += [kw.value for kw in call.keywords if kw.arg in (None, NAME_KEYWORD[name])]
+    return passed or call.args[max(position, 0) : position + 1]
+
+
+def _finder_as_value(node: ast.AST, context: Context) -> bool:
+    """True if ``node`` refers to getattr or another function that looks
+    attributes up by name without calling it on the spot: whoever calls it
+    later can pass any name."""
+    if context.called or not isinstance(node, (ast.Name, ast.Attribute)):
+        return False
+    if not isinstance(node.ctx, ast.Load):
+        return False
+    if isinstance(node, ast.Attribute) and node.attr in NAME_ARGUMENT_FROM_END:
+        return True
+    return dotted_name(node, context.imports) in NAME_FINDERS
 
 
 def _is_namespace(node: ast.expr, imports: Mapping[str, str]) -> bool:
@@ -857,6 +900,8 @@ def check_attribute_access(node: ast.AST, context: Context) -> str | None:
         names = _attribute_names(node, context.imports)
         if not all(_fixed_name(name, module) for name in names):
             return f"{ast.unparse(node.func)}() with a computed name"
+    if _finder_as_value(node, context):
+        return f"{ast.unparse(node)} used as a value can take a computed name"
     used = _namespace_keys(node, context.imports)
     if used is None or all(_fixed_name(key, module) for key in used[2]):
         return None
@@ -903,11 +948,13 @@ def _places(tree: ast.Module, module: Module) -> dict[int, Place]:
 def check_statements(tree: ast.Module, module: Module) -> list[Violation]:
     levels = _statement_levels(tree)
     places = _places(tree, module)
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
     found = []
     for node in ast.walk(tree):
         place = places.get(id(node), AT_MODULE_LEVEL)
         imports = _imports_at(place, module)
-        context = Context(module, place, imports, levels.get(id(node), ""))
+        level = levels.get(id(node), "")
+        context = Context(module, place, imports, level, id(node) in called)
         checks = (
             ("JPL2", check_loop(node, context)),
             ("JPL6", check_state(node, context)),
