@@ -564,6 +564,37 @@ def test_marked_names_and_other_statements_are_fine(statement):
 
 
 @pytest.mark.parametrize(
+    "statement",
+    [
+        "from typing import TypeVar\nT = TypeVar('T')",
+        "import typing\nT = typing.TypeVar('T', bound=int)",
+        "import typing as t\nP = t.ParamSpec('P')",
+        "from typing import TypeVarTuple\nTs = TypeVarTuple('Ts')",
+        "from typing import NewType\nDocId = NewType('DocId', str)",
+        "from typing_extensions import TypeVar\nT = TypeVar('T')",
+        "import typing_extensions\nDocId = typing_extensions.NewType('DocId', str)",
+    ],
+)
+def test_type_variables_and_new_types_need_no_final_mark(statement):
+    # mypy rejects T: Final = TypeVar("T") and DocId: Final = NewType(...).
+    assert rules(statement) == []
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "T = TypeVar('T')",  # not imported, so not typing's
+        "from mylib import NewType\nT = NewType('T', str)",
+        "def TypeVar(name):\n    return name\nT = TypeVar('T')",
+        "from typing import TypeVar\nT: object = TypeVar('T')",  # annotated
+        "import typing\nT = typing.cast(int, 1)",
+    ],
+)
+def test_other_calls_still_need_a_final_mark(statement):
+    assert messages(statement) == ["JPL6 module-level name T is not marked Final"]
+
+
+@pytest.mark.parametrize(
     "value",
     [
         "{}",

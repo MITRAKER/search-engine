@@ -24,12 +24,14 @@ at a time:
           that sets or deletes an attribute of a class of the file (by the
           class's name, or through cls or type(self)). Every name set at
           module level is marked Final (or TypeAlias; dunder names such as
-          __all__ need no mark), and no list, dict, set or other mutable
-          container is stored at module or class level (in any class body,
-          also of a class defined inside a function) unless it is frozen on
-          the spot by tuple, frozenset or MappingProxyType. Test files are
-          exempt from this module and class level part, so that they can
-          keep their tables of cases.
+          __all__ need no mark, and neither do type variables and NewTypes
+          made by TypeVar, ParamSpec, TypeVarTuple or NewType from typing or
+          typing_extensions, since mypy forbids the mark there), and no
+          list, dict, set or other mutable container is stored at module or
+          class level (in any class body, also of a class defined inside a
+          function) unless it is frozen on the spot by tuple, frozenset or
+          MappingProxyType. Test files are exempt from this module and class
+          level part, so that they can keep their tables of cases.
     JPL8  no code made or loaded at runtime: no eval, exec, compile or
           __import__ (also under another name or through builtins), no
           importlib.import_module, runpy, exec_module or load_module,
@@ -102,6 +104,19 @@ MUTABLE_FACTORIES: Final = frozenset(
 )
 FREEZERS: Final = frozenset({"tuple", "frozenset", "types.MappingProxyType"})
 CONSTANT_MARKS: Final = frozenset({"Final", "TypeAlias"})
+# What makes type variables and NewTypes, which mypy does not let us mark Final.
+TYPE_MAKERS: Final = frozenset(
+    {
+        "typing.TypeVar",
+        "typing.ParamSpec",
+        "typing.TypeVarTuple",
+        "typing.NewType",
+        "typing_extensions.TypeVar",
+        "typing_extensions.ParamSpec",
+        "typing_extensions.TypeVarTuple",
+        "typing_extensions.NewType",
+    }
+)
 SHARED_MODULE_STATE: Final = frozenset({"sys.modules", "sys.path"})
 MUTATING_METHODS: Final = frozenset(
     {
@@ -634,10 +649,24 @@ def _changed_module_state(node: ast.AST, imports: Mapping[str, str]) -> str:
     return name if name in SHARED_MODULE_STATE else ""
 
 
-def _unmarked_names(node: ast.Assign | ast.AnnAssign | ast.AugAssign) -> str:
+def _makes_a_type(node: ast.AST, imports: Mapping[str, str]) -> bool:
+    """True for an assignment like ``T = TypeVar("T")``: its value is a call
+    to TypeVar, ParamSpec, TypeVarTuple or NewType, imported from typing or
+    typing_extensions. mypy rejects such a name marked Final or TypeAlias."""
+    if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+        return False
+    return dotted_name(node.value.func, imports) in TYPE_MAKERS
+
+
+def _unmarked_names(
+    node: ast.Assign | ast.AnnAssign | ast.AugAssign, imports: Mapping[str, str]
+) -> str:
     """The names a module-level assignment sets without marking them Final
-    (or TypeAlias). Dunder names such as __all__ need no mark."""
+    (or TypeAlias). Dunder names such as __all__ need no mark, and neither
+    do type variables and NewTypes (see _makes_a_type)."""
     if isinstance(node, ast.AnnAssign) and _annotation_name(node.annotation) in CONSTANT_MARKS:
+        return ""
+    if _makes_a_type(node, imports):
         return ""
     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
     names = [
@@ -682,7 +711,7 @@ def _stored_state(node: ast.AST, context: Context) -> str | None:
     """JPL6 for a statement that runs at module level or in a class body."""
     if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) or node.value is None:
         return None
-    unmarked = _unmarked_names(node) if context.level == "module" else ""
+    unmarked = _unmarked_names(node, context.imports) if context.level == "module" else ""
     if unmarked:
         return f"module-level name {unmarked} is not marked Final"
     if _mutable_value(node.value, context.imports):
