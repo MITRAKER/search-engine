@@ -22,14 +22,17 @@ at a time:
     JPL6  no shared state that can change: no ``global`` or ``nonlocal``, no
           globals(), no changes to sys.modules or sys.path, and no function
           that sets or deletes an attribute of a class of the file (by the
-          class's name, or through cls or type(self)). Every name set at
-          module level is marked Final (or TypeAlias; dunder names such as
-          __all__ need no mark, and neither do type variables and NewTypes
-          made by TypeVar, ParamSpec, TypeVarTuple or NewType from typing or
-          typing_extensions, since mypy forbids the mark there), and no
-          list, dict, set or other mutable container is stored at module or
-          class level (in any class body, also of a class defined inside a
-          function) unless it is frozen on the spot by tuple, frozenset or
+          class's name, or through cls or type(self)). Every name that
+          module-level code assigns is marked Final (or TypeAlias), so no
+          name may be set there by a for or with target, :=, except ... as
+          or a match pattern, which cannot carry the mark. Imports,
+          functions and classes need no mark, nor do dunder names (two
+          underscores at both ends, like __all__) and type variables and
+          NewTypes made by TypeVar, ParamSpec, TypeVarTuple or NewType from
+          typing or typing_extensions, since mypy forbids the mark there.
+          No list, dict, set or other mutable container is stored at module
+          or class level (in any class body, also of a class defined inside
+          a function) unless it is frozen on the spot by tuple, frozenset or
           MappingProxyType. Test files are exempt from this module and class
           level part, so that they can keep their tables of cases.
     JPL8  no code made or loaded at runtime: no eval, exec, compile or
@@ -67,7 +70,7 @@ from __future__ import annotations
 
 import ast
 import sys
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -451,10 +454,13 @@ def _without_builtins(name: str) -> str:
 
 
 def _line(node: ast.AST) -> int:
-    """Where ``node`` starts. A comprehension's ``for`` clause has no
-    position of its own, so it takes the position of what it loops over."""
+    """Where ``node`` starts. A comprehension's ``for`` clause and a match's
+    ``case`` clause have no position of their own, so they take the position
+    of what the loop runs over, or of the case's pattern."""
     if isinstance(node, ast.comprehension):
         node = node.iter
+    elif isinstance(node, ast.match_case):
+        node = node.pattern
     return getattr(node, "lineno", 1)
 
 
@@ -658,24 +664,74 @@ def _makes_a_type(node: ast.AST, imports: Mapping[str, str]) -> bool:
     return dotted_name(node.value.func, imports) in TYPE_MAKERS
 
 
-def _unmarked_names(
-    node: ast.Assign | ast.AnnAssign | ast.AugAssign, imports: Mapping[str, str]
-) -> str:
-    """The names a module-level assignment sets without marking them Final
-    (or TypeAlias). Dunder names such as __all__ need no mark, and neither
-    do type variables and NewTypes (see _makes_a_type)."""
-    if isinstance(node, ast.AnnAssign) and _annotation_name(node.annotation) in CONSTANT_MARKS:
-        return ""
-    if _makes_a_type(node, imports):
-        return ""
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-    names = [
+def _is_dunder(name: str) -> bool:
+    """True for a name like __all__, which starts and ends with two
+    underscores. A name like __cache only starts with them."""
+    return len(name) > 4 and name.startswith("__") and name.endswith("__")
+
+
+def _stored_names(targets: Iterable[ast.AST]) -> list[str]:
+    """The names that assigning to ``targets`` sets: x, y and z for
+    ``x, (y, z)``, but none for obj.x or table[key]."""
+    return [
         child.id
         for target in targets
         for child in ast.walk(target)
         if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
     ]
-    return ", ".join(name for name in names if not name.startswith("__"))
+
+
+def _assigned_names(node: ast.AST, imports: Mapping[str, str]) -> list[str]:
+    """The names an assignment (=, with an annotation, or augmented) sets
+    without marking them Final or TypeAlias. A type variable or NewType
+    needs no mark (see _makes_a_type)."""
+    if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) or node.value is None:
+        return []
+    if isinstance(node, ast.AnnAssign) and _annotation_name(node.annotation) in CONSTANT_MARKS:
+        return []
+    if _makes_a_type(node, imports):
+        return []
+    return _stored_names(node.targets if isinstance(node, ast.Assign) else [node.target])
+
+
+def _captured_names(pattern: ast.pattern) -> list[str]:
+    """The names a match pattern sets: x in ``case x``, ``case [*x]``,
+    ``case {**x}`` and ``case Point() as x``."""
+    names = []
+    for node in ast.walk(pattern):
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            names.append(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names.append(node.rest)
+    return names
+
+
+def _bound_names(node: ast.AST) -> tuple[str, list[str]]:
+    """How ``node`` sets names that no Final mark can cover, and which: a
+    for or with target, :=, except ... as, or a match pattern."""
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return "a for loop", _stored_names([node.target])
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        targets = (item.optional_vars for item in node.items if item.optional_vars)
+        return "a with statement", _stored_names(targets)
+    if isinstance(node, ast.NamedExpr):
+        return ":=", [node.target.id]
+    if isinstance(node, ast.ExceptHandler):
+        return "an except clause", [node.name] if node.name else []
+    if isinstance(node, ast.match_case):
+        return "a match pattern", _captured_names(node.pattern)
+    return "", []
+
+
+def _unmarked_names(node: ast.AST, imports: Mapping[str, str]) -> str:
+    """JPL6 for module-level code that sets names without a Final mark.
+    Dunder names such as __all__ need no mark."""
+    how, bound = _bound_names(node)
+    names = ", ".join(name for name in bound if not _is_dunder(name))
+    if names:
+        return f"module-level name {names} is set by {how} and cannot be marked Final"
+    names = ", ".join(name for name in _assigned_names(node, imports) if not _is_dunder(name))
+    return f"module-level name {names} is not marked Final" if names else ""
 
 
 def _elements(container: ast.expr) -> list[ast.expr]:
@@ -701,6 +757,8 @@ def _mutable_value(value: ast.expr, imports: Mapping[str, str]) -> bool:
         name = dotted_name(part.func, imports) if isinstance(part, ast.Call) else ""
         if isinstance(part, ast.IfExp):
             stack += [(part.body, copied), (part.orelse, copied)]
+        elif isinstance(part, ast.NamedExpr):  # (name := value) keeps the value
+            stack.append((part.value, copied))
         elif isinstance(part, ast.Call) and (
             name in FREEZERS or (copied and name in MUTABLE_FACTORIES)
         ):
@@ -716,13 +774,14 @@ def _mutable_value(value: ast.expr, imports: Mapping[str, str]) -> bool:
 
 
 def _stored_state(node: ast.AST, context: Context) -> str | None:
-    """JPL6 for a statement that runs at module level or in a class body."""
-    if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) or node.value is None:
-        return None
+    """JPL6 for a statement that runs at module level or in a class body,
+    and for a := in one."""
     unmarked = _unmarked_names(node, context.imports) if context.level == "module" else ""
     if unmarked:
-        return f"module-level name {unmarked} is not marked Final"
-    if _mutable_value(node.value, context.imports):
+        return unmarked
+    stores = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)
+    value = node.value if isinstance(node, stores) else None
+    if value is not None and _mutable_value(value, context.imports):
         return MUTABLE_MESSAGE.format(level=context.level)
     return None
 
@@ -949,16 +1008,33 @@ def check_attribute_access(node: ast.AST, context: Context) -> str | None:
 # ---------- running the checks ----------
 
 
+def _walruses(statement: ast.AST) -> list[ast.NamedExpr]:
+    """The := expressions in ``statement``'s own expressions (not in the
+    statements inside it). Each sets a name where the statement runs, also
+    from inside a comprehension, but not from a lambda's body."""
+    found: list[ast.NamedExpr] = []
+    children = ast.iter_child_nodes(statement)
+    stack = [child for child in children if not isinstance(child, BLOCK_NODES)]
+    while stack:  # bounded: each node is visited once
+        node = stack.pop()
+        if isinstance(node, ast.NamedExpr):
+            found.append(node)
+        stack.extend([node.args] if isinstance(node, ast.Lambda) else ast.iter_child_nodes(node))
+    return found
+
+
 def _statement_levels(tree: ast.Module) -> dict[int, str]:
     """The statements that run at module level or in a class body (also
     inside if, try, with or for blocks, and in the body of a class defined
-    inside a function), by id: "module" or "class"."""
+    inside a function), and the := expressions in them, by id: "module" or
+    "class"."""
     levels: dict[int, str] = {}
     stack: list[tuple[ast.AST, str]] = [(statement, "module") for statement in tree.body]
     while stack:  # bounded: each statement is visited once
         node, level = stack.pop()
         if level:
             levels[id(node)] = level
+            levels.update((id(walrus), level) for walrus in _walruses(node))
         if isinstance(node, ast.ClassDef):
             stack.extend((child, "class") for child in node.body)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

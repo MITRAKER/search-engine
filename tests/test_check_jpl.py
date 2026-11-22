@@ -207,15 +207,15 @@ def test_recursion_inside_a_comprehension():
 
 
 @pytest.mark.parametrize(
-    "block",
+    ("block", "also_found"),
     [
-        "if sys.platform == 'win32':",
-        "if __name__ == '__main__':",
-        "for _ in range(1):",
-        "with open(__file__):",
+        ("if sys.platform == 'win32':", []),
+        ("if __name__ == '__main__':", []),
+        ("for _ in range(1):", ["4 JPL6"]),  # the loop sets the module-level name _
+        ("with open(__file__):", []),
     ],
 )
-def test_functions_inside_blocks_are_checked(block):
+def test_functions_inside_blocks_are_checked(block, also_found):
     source = f"""
         import sys
 
@@ -223,7 +223,7 @@ def test_functions_inside_blocks_are_checked(block):
             def countdown(n):
                 return countdown(n - 1)
     """
-    assert found(source) == ["5 JPL1"]
+    assert found(source) == [*also_found, "5 JPL1"]
 
 
 def test_functions_inside_try_and_match_are_checked():
@@ -539,10 +539,73 @@ def test_reading_sys_modules_or_sys_path_is_fine(read):
         ("if A:\n    LIMIT = 1", "LIMIT"),
         ("try:\n    import tomllib\nexcept ImportError:\n    tomllib = None", "tomllib"),
         ("if __name__ == '__main__':\n    args = parse()", "args"),
+        ("__counter = 0", "__counter"),  # not a dunder: no underscores at the end
     ],
 )
 def test_module_level_names_must_be_final(statement, names):
     assert messages(statement) == [f"JPL6 module-level name {names} is not marked Final"]
+
+
+@pytest.mark.parametrize(
+    ("statement", "names", "how"),
+    [
+        ("for counter in range(3):\n    pass", "counter", "a for loop"),
+        ("for key, (a, b) in ITEMS:\n    pass", "key, a, b", "a for loop"),
+        ("with open(PATH) as handle:\n    pass", "handle", "a with statement"),
+        ("with A() as a, B() as (b, c):\n    pass", "a, b, c", "a with statement"),
+        ("if (size := measure()) > 3:\n    pass", "size", ":="),
+        ("print([last := n for n in range(3)])", "last", ":="),  # sets a module name
+        ("F: Final = lambda x=(size := 3): x", "size", ":="),  # defaults run here
+        ("try:\n    pass\nexcept ValueError as error:\n    pass", "error", "an except clause"),
+        ("match VALUE:\n    case [first, *rest]:\n        pass", "first, rest", "a match pattern"),
+        ("match VALUE:\n    case {'a': 1, **others}:\n        pass", "others", "a match pattern"),
+        ("match VALUE:\n    case Point() as point:\n        pass", "point", "a match pattern"),
+    ],
+)
+def test_module_level_names_that_cannot_be_marked_final(statement, names, how):
+    assert messages(statement) == [
+        f"JPL6 module-level name {names} is set by {how} and cannot be marked Final"
+    ]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "def f(items):\n    for item in items:\n        pass",
+        "def f(path):\n    with open(path) as handle:\n        return handle.read()",
+        "def f():\n    try:\n        pass\n    except ValueError as error:\n        return error",
+        "def f(n):\n    return (m := n)",
+        "F: Final = lambda: (size := 3)",  # sets a name of the lambda
+        "LAST: Final = [n for n in range(3)][-1]",  # n belongs to the comprehension
+        "class A:\n    for size in range(3):\n        pass",  # a class attribute
+        "for __dunder__ in range(3):\n    pass",
+        "for SLOT.x in range(3):\n    pass",  # sets an attribute, not a name
+        "with open(PATH):\n    pass",
+        "try:\n    pass\nexcept ValueError:\n    pass",
+        "match VALUE:\n    case 1 | 2:\n        pass",
+        "match VALUE:\n    case _:\n        pass",
+        "import json\nfrom os import path",
+    ],
+)
+def test_module_level_code_that_sets_no_unmarked_name_is_fine(statement):
+    assert rules(statement) == []
+
+
+def test_a_match_pattern_is_reported_on_its_own_line():
+    source = "match VALUE:\n    case 1:\n        pass\n    case [first]:\n        pass\n"
+    assert found(source) == ["4 JPL6"]
+
+
+def test_a_walrus_sets_a_name_and_keeps_its_value():
+    assert messages("SIZES: Final = (cache := [])\n") == [
+        "JPL6 a mutable container at module level is shared state"
+        " (use a tuple, frozenset or MappingProxyType)",
+        "JPL6 module-level name cache is set by := and cannot be marked Final",
+    ]
+    assert messages("class A:\n    if (cache := []):\n        pass\n") == [
+        "JPL6 a mutable container at class level is shared state"
+        " (use a tuple, frozenset or MappingProxyType)"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -773,6 +836,12 @@ def test_test_files_may_keep_tables_of_cases():
     assert rules(source, "tests/test_a.py") == []
     assert rules(source, "test_a.py") == []
     assert rules(source, "src/a.py") == ["JPL6", "JPL6", "JPL6"]
+
+
+def test_test_files_may_loop_over_their_cases_at_module_level():
+    source = "for case in CASES:\n    pass\n"
+    assert rules(source, "tests/test_a.py") == []
+    assert rules(source, "src/a.py") == ["JPL6"]
 
 
 def test_test_files_are_still_checked_for_other_shared_state():
