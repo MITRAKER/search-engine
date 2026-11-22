@@ -79,6 +79,7 @@ def test_idf_rejects_impossible_counts(n, df):
         {"tf": -1, "dl": 1, "avgdl": 1},
         {"tf": 1, "dl": -1, "avgdl": 1},
         {"tf": 1, "dl": 1, "avgdl": 0},
+        {"tf": 1, "dl": 1, "avgdl": 0.99},
         {"tf": 1, "dl": 1, "avgdl": 1, "k1": -0.1},
         {"tf": 1, "dl": 1, "avgdl": 1, "b": 1.5},
     ],
@@ -527,3 +528,26 @@ def test_k1_is_bounded_so_32_bit_scores_stay_finite():
     for too_large in (MAX_K1 * 10, 3e38):
         with pytest.raises(ValueError, match=r"k1 <= 1e\+30"):
             check_bm25_params(too_large, 0.75)
+
+
+@pytest.mark.parametrize("avgdl", [0.5, 1e-300])
+def test_bm25_tf_needs_an_average_length_of_at_least_1(avgdl):
+    """Lucene's statistics never give less: every document they count has a
+    term. With k1 = 0 and avgdl = 1e-300, dl / avgdl overflowed and the
+    value was NaN."""
+    with pytest.raises(ValueError, match="avgdl"):
+        bm25_tf(1, 2e9, avgdl, k1=0)
+    assert bm25_tf(1, 2e9, 1, k1=0) == 1.0
+
+
+@given(
+    st.floats(0, JAVA_INT_MAX),
+    st.floats(0, JAVA_INT_MAX),
+    st.floats(1, 2.0**63 - 1024),  # the largest float that is not above JAVA_LONG_MAX
+    st.floats(0, MAX_K1),
+    st.floats(0, 1),
+)
+def test_bm25_tf_is_finite_for_every_allowed_input(tf, dl, avgdl, k1, b):
+    """Never NaN or infinity, and never above k1 + 1, give or take rounding."""
+    value = bm25_tf(tf, dl, avgdl, k1=k1, b=b)
+    assert 0 <= value <= (k1 + 1) * (1 + 1e-12)

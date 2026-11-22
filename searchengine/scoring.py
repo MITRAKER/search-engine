@@ -97,14 +97,16 @@ def bm25_tf(
       more than the same match in a long one.
 
     tf and dl may be at most ``JAVA_INT_MAX``, as Lucene keeps them in Java
-    ints, and avgdl must be above 0 and at most ``JAVA_LONG_MAX``.
+    ints. avgdl must be from 1 to ``JAVA_LONG_MAX``: Lucene's statistics
+    never give less, since every document it counts has at least one term.
+    With these limits the value is always finite.
     """
     if not (_is_number(tf) and _is_number(dl) and _is_number(avgdl)):
         raise TypeError("tf, dl and avgdl must be numbers")
-    if not (0 <= tf <= JAVA_INT_MAX and 0 <= dl <= JAVA_INT_MAX and 0 < avgdl <= JAVA_LONG_MAX):
+    if not (0 <= tf <= JAVA_INT_MAX and 0 <= dl <= JAVA_INT_MAX and 1 <= avgdl <= JAVA_LONG_MAX):
         raise ValueError(
             f"invalid statistics tf={tf}, dl={dl}, avgdl={avgdl}: tf and dl must be"
-            f" from 0 to {JAVA_INT_MAX}, and avgdl above 0 and at most {JAVA_LONG_MAX}"
+            f" from 0 to {JAVA_INT_MAX}, and avgdl from 1 to {JAVA_LONG_MAX}"
         )
     check_bm25_params(k1, b)
     return _bm25_tf(tf, dl, avgdl, k1, b)
