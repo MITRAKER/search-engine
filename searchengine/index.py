@@ -781,7 +781,11 @@ class InvertedIndex:
     # ---------- persistence ----------
 
     def save(self, path: str | Path) -> None:
-        """Write the whole index to a JSON file."""
+        """Write the whole index to a JSON file.
+
+        The JSON is built first. If it is longer than ``MAX_INDEX_BYTES``,
+        which ``load`` refuses, a ValueError is raised and nothing is written.
+        """
         data = {
             "format": FORMAT_VERSION,
             "fields": list(self.fields),
@@ -790,7 +794,13 @@ class InvertedIndex:
             "postings": self.postings,
             "spelling": self.spelling.counts,
         }
-        Path(path).write_text(json.dumps(data), encoding="utf-8")
+        content = json.dumps(data).encode("utf-8")
+        if len(content) > MAX_INDEX_BYTES:
+            raise ValueError(
+                f"{path} would be {len(content)} bytes, larger than the {MAX_INDEX_BYTES}"
+                " that load() reads; nothing was written"
+            )
+        Path(path).write_bytes(content)
 
     @classmethod
     def load(cls, path: str | Path) -> InvertedIndex:

@@ -854,6 +854,25 @@ def test_load_refuses_a_file_over_the_size_limit(tmp_path, monkeypatch):
     assert [hit.doc_id for hit in InvertedIndex.load(path).search("cat")] == ["1"]
 
 
+def test_save_refuses_an_index_that_load_would_refuse(sample_index, tmp_path, monkeypatch):
+    """save() checks the size before it writes, so it never leaves a file
+    that load() refuses, and a file it would have replaced stays as it was."""
+    path = tmp_path / "index.json"
+    sample_index.save(path)
+    size = path.stat().st_size
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size)
+    sample_index.save(path)  # exactly at the limit: saved, and loaded back
+    assert InvertedIndex.load(path).stats() == sample_index.stats()
+    small = make_index("cat")
+    small.save(path)
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size - 1)
+    for target in (path, tmp_path / "new.json"):
+        with pytest.raises(ValueError, match=f"larger than the {size - 1} that load"):
+            sample_index.save(target)
+    assert InvertedIndex.load(path).stats() == small.stats()
+    assert not (tmp_path / "new.json").exists()
+
+
 @pytest.mark.parametrize("chunk", [1, 7, 4096])
 def test_load_reads_the_file_in_chunks_up_to_the_limit(tmp_path, monkeypatch, chunk):
     """However the file falls into chunks, a file at the limit loads and a
