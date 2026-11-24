@@ -815,6 +815,10 @@ pytest -m integration                       # both engines side by side
   searchable: Elasticsearch is "near real-time".
 - *How do you test code that calls a server?* Pure request builders, a fake
   client for the logic, and a few integration tests against the real server.
+- *How do you rebuild an index without losing the old one?* Load the new
+  data into a new index and check it. Then move an alias from the old index
+  to the new one, in one request, and only then delete the old index.
+  Searches use the alias, so they never see a half-built index.
 
 ### Exercises
 

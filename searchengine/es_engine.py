@@ -307,7 +307,8 @@ class ElasticsearchEngine:
         Nothing is sent. Returns the documents as they would be indexed, so a
         caller can check a whole file before it deletes an index. Each one is
         checked like ``InvertedIndex.add``, and for what Elasticsearch would
-        refuse. A ValueError names the document and the field of:
+        refuse. Each of these raises a ValueError that names the document and
+        the field:
 
         * a field name that is blank, starts with "_" (Elasticsearch's own
           fields, like _id) or holds a "." (a path into an object, which can
