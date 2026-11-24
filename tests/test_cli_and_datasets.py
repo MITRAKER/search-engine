@@ -74,6 +74,9 @@ def test_cli_rejects_a_bad_result_count(capsys):
         (None, "No such file"),
         ('{"id": "1"}\n{"id": \n', ":2: invalid JSON"),
         (b'{"id": "\xff"}\n', ":1: not valid UTF-8"),
+        # Python refuses to read an int of more than 4300 digits, with a
+        # ValueError that is not a JSONDecodeError.
+        ('{"id": "1"}\n{"id": ' + "1" * 5000 + "}\n", ":2: invalid JSON"),
         # Too deep for json on most machines ("nested too deeply"), but Python
         # 3.14 measures the real stack and may parse it, and then the line is
         # not an object. Either way: one clear line that says where.
