@@ -336,6 +336,20 @@ def _parameters(args: ast.arguments) -> frozenset[str]:
     return frozenset(arg.arg for arg in every if arg is not None)
 
 
+def _walruses_in(nodes: Iterable[ast.AST]) -> list[ast.NamedExpr]:
+    """The := expressions in ``nodes`` and in the expressions inside them,
+    also inside a comprehension, but not in a lambda's body: a := there sets
+    a name of the lambda."""
+    found: list[ast.NamedExpr] = []
+    stack = list(nodes)
+    while stack:  # bounded: each node is visited once
+        node = stack.pop()
+        if isinstance(node, ast.NamedExpr):
+            found.append(node)
+        stack.extend([node.args] if isinstance(node, ast.Lambda) else ast.iter_child_nodes(node))
+    return found
+
+
 def _comprehension_parts(
     node: Comprehension, shadowed: frozenset[str]
 ) -> list[tuple[ast.AST, frozenset[str]]]:
@@ -353,40 +367,54 @@ def _comprehension_parts(
     return [(first.iter, shadowed), *((part, inner) for part in parts)]
 
 
-def _runs_here(node: ast.AST, shadowed: frozenset[str]) -> list[tuple[ast.AST, frozenset[str]]]:
+def _runs_here(
+    node: ast.AST, shadowed: frozenset[str], class_bodies: bool = True
+) -> list[tuple[ast.AST, frozenset[str]]]:
     """The parts of ``node`` that run when the code around it runs, each
     with the names that the lambdas and comprehensions around it bind. A
     nested function's body runs later, when it is called, but its decorators
-    and default values run where it is defined. A class body runs at once."""
+    and default values run where it is defined. A class body runs at once,
+    but the names it sets are the class's: with ``class_bodies`` False, only
+    a class's decorators, bases and keywords are listed."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         defaults = [*node.args.defaults, *node.args.kw_defaults]
         parts = [*node.decorator_list, *(value for value in defaults if value is not None)]
         return [(part, shadowed) for part in parts]
+    if isinstance(node, ast.ClassDef) and not class_bodies:
+        header: list[ast.AST] = [*node.decorator_list, *node.bases, *node.keywords]
+        return [(part, shadowed) for part in header]
     if isinstance(node, ast.Lambda):  # default values run outside the lambda
-        return [(node.args, shadowed), (node.body, shadowed | _parameters(node.args))]
+        walruses = _walruses_in([node.body])
+        inner = _parameters(node.args) | {walrus.target.id for walrus in walruses}
+        return [(node.args, shadowed), (node.body, shadowed | inner)]
     if isinstance(node, COMPREHENSIONS):
         return _comprehension_parts(node, shadowed)
     return [(child, shadowed) for child in ast.iter_child_nodes(node)]
 
 
-def _own_nodes(body: Sequence[ast.AST]) -> Iterator[tuple[ast.AST, frozenset[str]]]:
+def _own_nodes(
+    body: Sequence[ast.AST], class_bodies: bool = True
+) -> Iterator[tuple[ast.AST, frozenset[str]]]:
     """The nodes that run when ``body`` runs, without the bodies of the
-    functions defined in it. Each comes with the names that the lambdas and
-    comprehensions around it bind (a lambda's parameters, a comprehension's
+    functions defined in it (nor class bodies, if ``class_bodies`` is False).
+    Each comes with the names that the lambdas and comprehensions around it
+    bind (a lambda's parameters and what a := in it sets, a comprehension's
     variables), since there those names mean nothing else."""
     stack: list[tuple[ast.AST, frozenset[str]]] = [(node, frozenset()) for node in body]
     while stack:  # bounded: each node is visited once
         node, shadowed = stack.pop()
         yield node, shadowed
-        stack.extend(_runs_here(node, shadowed))
+        stack.extend(_runs_here(node, shadowed, class_bodies))
 
 
 def _local_names(body: Sequence[ast.AST], parameters: frozenset[str]) -> frozenset[str]:
     """The names a function (or the module) binds itself: its parameters,
     and the names it assigns, imports, catches or defines. A comprehension's
-    variables belong to the comprehension, but := inside one binds here."""
+    variables belong to the comprehension, but := inside one binds here. A
+    lambda's parameters and what a := in it sets belong to the lambda, and
+    what a class body sets belongs to the class."""
     names = set(parameters)
-    for node, shadowed in _own_nodes(body):
+    for node, shadowed in _own_nodes(body, class_bodies=False):
         if (
             isinstance(node, ast.Name)
             and isinstance(node.ctx, ast.Store)
@@ -1072,15 +1100,8 @@ def _walruses(statement: ast.AST) -> list[ast.NamedExpr]:
     """The := expressions in ``statement``'s own expressions (not in the
     statements inside it). Each sets a name where the statement runs, also
     from inside a comprehension, but not from a lambda's body."""
-    found: list[ast.NamedExpr] = []
     children = ast.iter_child_nodes(statement)
-    stack = [child for child in children if not isinstance(child, BLOCK_NODES)]
-    while stack:  # bounded: each node is visited once
-        node = stack.pop()
-        if isinstance(node, ast.NamedExpr):
-            found.append(node)
-        stack.extend([node.args] if isinstance(node, ast.Lambda) else ast.iter_child_nodes(node))
-    return found
+    return _walruses_in(child for child in children if not isinstance(child, BLOCK_NODES))
 
 
 def _statement_levels(tree: ast.Module) -> dict[int, str]:

@@ -382,6 +382,31 @@ def test_a_walrus_in_a_comprehension_binds_in_the_function():
     assert rules(source) == []
 
 
+@pytest.mark.parametrize(
+    "binding",
+    [
+        "first = lambda: (node := tree[0])",  # := in a lambda sets a name of the lambda
+        "class Visitor:\n        node = 1",  # a class body sets names of the class
+        "class Visitor:\n        def node(self):\n            return 1",
+        "class Visitor:\n        from tools import node",
+    ],
+)
+def test_names_set_in_a_lambda_or_a_class_body_do_not_hide_a_function(binding):
+    source = f"def node(tree):\n    {binding}\n    return node(tree[1:])\n"
+    assert messages(source) == ["JPL1 node is recursive"]
+
+
+def test_inside_a_lambda_a_name_its_walrus_sets_hides_a_function():
+    source = """
+        def run(task):
+            return schedule([task])
+
+        def schedule(tasks):
+            return list(map(lambda task: (run := task.run) and run(), tasks))
+    """
+    assert rules(source) == []
+
+
 def test_a_function_defined_twice_keeps_the_calls_of_both():
     source = """
         if FLAG:
@@ -1081,6 +1106,8 @@ def test_setting_attributes_of_local_objects_is_fine(change):
         "import json\ndef f(items):\n    return [setattr(json, 'x', 1) for json in items]\n",
         # and a lambda's parameter.
         "import json\nRESET: Final = lambda json: setattr(json, 'x', 1)\n",
+        # Inside a lambda, a name its := sets is the lambda's own.
+        "import json\ndef f(make):\n    return lambda: ((json := make()), setattr(json, 'x', 1))\n",
     ],
 )
 def test_a_name_is_imported_only_where_python_finds_the_import(source):
@@ -1096,6 +1123,9 @@ def test_a_name_is_imported_only_where_python_finds_the_import(source):
         "import json\nclass A:\n    def m(self, fake):\n        json.loads = fake\n",
         "import json\ndef f(xs, fake):\n    return [setattr(json, 'loads', fake) for x in xs]\n",
         "import json\ndef f(json_module):\n    json.loads = json_module.loads\n",
+        # A := in a lambda, or a class body, sets a name of the lambda or the class.
+        "import json\ndef f(fake):\n    g = lambda: (json := fake)\n    json.loads = fake\n",
+        "import json\ndef f(fake):\n    class A:\n        json = fake\n    json.loads = fake\n",
     ],
 )
 def test_an_import_is_found_in_the_function_and_the_functions_inside_it(source):
