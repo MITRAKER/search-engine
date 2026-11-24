@@ -26,13 +26,13 @@ at a time:
           globals(), no changes to sys.modules or sys.path, and no function
           that sets or deletes an attribute of a class of the file (by the
           class's name, or through cls or type(self)). Every name that
-          module-level code assigns is marked Final (or TypeAlias), so no
-          name may be set there by a for or with target, :=, except ... as
-          or a match pattern, which cannot carry the mark. Imports,
-          functions and classes need no mark, nor do dunder names (two
-          underscores at both ends, like __all__) and type variables and
+          module-level code assigns is marked Final (or TypeAlias). A for
+          or with target, :=, except ... as and a match pattern cannot
+          carry the mark, so they may not set a name there. No mark is
+          needed for imports, functions, classes, dunder names (two
+          underscores at both ends, like __all__), and type variables and
           NewTypes made by TypeVar, ParamSpec, TypeVarTuple or NewType from
-          typing or typing_extensions, since mypy forbids the mark there.
+          typing or typing_extensions, which mypy does not let us mark.
           No list, dict, set or other mutable container is stored at module
           or class level (in any class body, also of a class defined inside
           a function) unless it is frozen on the spot by tuple, frozenset or
@@ -64,7 +64,8 @@ parameter or variable of the same name hides an import.
 A test file is one named test_*.py, or one in a directory named tests. Only
 the path inside a target given on the command line counts, together with
 the target directory's own name: ``check_jpl.py tests`` checks test files,
-but code that happens to sit below some directory named tests is no test.
+but code that happens to sit below some directory named tests is not taken
+for tests.
 
 What one file cannot show, or this checker does not follow, is left to
 review: calls through objects passed in as arguments, through properties,
