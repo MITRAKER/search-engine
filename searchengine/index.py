@@ -439,7 +439,7 @@ class InvertedIndex:
         for token in tokens:
             fields = self.postings.setdefault(token.term, {}).setdefault(doc_id, {})
             fields.setdefault(field, []).append(token.position)
-            self.spelling.add(token.surface)
+            self.spelling._add(token.surface)  # the analyzer's tokens need no checks
 
     def _count_lengths(self, lengths: Mapping[str, int]) -> None:
         for field, length in lengths.items():

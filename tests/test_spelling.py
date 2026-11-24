@@ -160,6 +160,16 @@ def test_candidates_come_best_first():
     assert spelling.candidates("card") == ["card", "care", "cart", "cord"]
 
 
+def test_candidates_check_only_the_word_they_are_given(monkeypatch):
+    """Indexed words were checked when they were added, so candidates()
+    does not check each one again as it compares them."""
+    spelling = make_spelling("card", "care", "cart", "cord", "carts")
+    checked: list[object] = []
+    monkeypatch.setattr("searchengine.spelling._check_word", checked.append)
+    assert spelling.candidates("carx") == ["card", "care", "cart"]
+    assert set(checked) == {"carx"}
+
+
 def test_candidates_are_capped(monkeypatch):
     monkeypatch.setattr("searchengine.spelling.MAX_CANDIDATES", 2)
     spelling = make_spelling("cart", "care", "card", "card")

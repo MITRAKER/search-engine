@@ -67,6 +67,20 @@ def test_invalid_documents_are_rejected(doc, error):
         InvertedIndex().add(doc)
 
 
+def test_indexing_does_not_check_each_token_again(monkeypatch):
+    """The analyzer only makes strings short enough for the spelling index,
+    so indexing skips the word checks of the public analyzer and spelling
+    functions. Run once per token, they slowed indexing down."""
+
+    def checked_again(word: object) -> None:
+        raise AssertionError(f"{word!r} was checked again")
+
+    monkeypatch.setattr("searchengine.analyzer._check_word", checked_again)
+    monkeypatch.setattr("searchengine.spelling._check_word", checked_again)
+    index = make_index("Cats and dogs", "a dog")
+    assert index.spelling.counts == {"cats": 1, "dogs": 1, "dog": 1}
+
+
 def test_duplicate_id_rejected():
     index = make_index("first")
     with pytest.raises(ValueError, match="duplicate"):
