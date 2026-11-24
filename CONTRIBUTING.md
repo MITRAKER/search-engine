@@ -82,7 +82,12 @@ To move to a new Elasticsearch version, change the image in
 `docker-compose.yml`, `.github/workflows/ci.yml` and
 `.github/workflows/release.yml` (a test checks that they match), then record
 the golden file again with `python scripts/make_parity_golden.py` (a test
-checks that it names the same version).
+checks that it names the same version). The engine reuses an index only if
+its live settings and mapping equal what the engine sends, written the way
+Elasticsearch returns them. If the new version returns them differently,
+the integration tests that compare them fail. Then update
+`index_mappings()` in `searchengine/es_dsl.py`, and the answers recorded in
+`tests/fake_es.py`, to what the new version returns.
 
 ## Making a change
 

@@ -417,7 +417,7 @@ def test_check_documents_refuses_what_a_load_would_refuse(documents, error, mess
         ("a..b", "x"),  # a dot is a path into an object: an empty segment
         ("title.complete", "x"),  # collides with a mapped field
         ("category.x", "x"),
-        ("notes.x", "x"),
+        ("notes.x", "x"),  # taken today, as an object path that a mapping could clash with
         ("category", "c" * (MAX_CATEGORY_LENGTH + 1)),
         ("title", "bad \ud800 char"),  # a lone surrogate, as JSON can hold it
         ("\udc00", "x"),
