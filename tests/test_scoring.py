@@ -8,6 +8,7 @@ from searchengine import bm25_idf, bm25_tf, tfidf_idf, tfidf_tf
 from searchengine.scoring import (
     JAVA_INT_MAX,
     MAX_FIELD_WEIGHT,
+    MAX_K1,
     MIN_FIELD_WEIGHT,
     _lucene_bm25,
     _lucene_freqs,
@@ -373,3 +374,11 @@ def test_bm25_params_accept_sensible_values(k1, b):
 def test_bm25_params_reject_the_rest(k1, b):
     with pytest.raises(ValueError, match="k1"):
         check_bm25_params(k1, b)
+
+
+def test_k1_is_bounded_so_32_bit_scores_stay_finite():
+    """3e38 is still a finite 32-bit float, but (1 + k1) * idf would not be."""
+    check_bm25_params(MAX_K1, 0.75)
+    for too_large in (MAX_K1 * 10, 3e38):
+        with pytest.raises(ValueError, match=r"k1 <= 1e\+30"):
+            check_bm25_params(too_large, 0.75)

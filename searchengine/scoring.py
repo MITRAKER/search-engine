@@ -23,6 +23,13 @@ from typing import Final
 DEFAULT_K1: Final = 1.2
 DEFAULT_B: Final = 0.75
 
+# The largest k1 we accept. Lucene computes scores in 32-bit floats, which
+# end at about 3.4e38, and a clause can score up to (1 + k1) * idf: a larger
+# k1 could overflow that into infinity and the score into NaN (Elasticsearch
+# then leaves the document out of its hits). At k1 = 1e30 every 32-bit score
+# already rounds to 0, so no useful k1 is refused.
+MAX_K1: Final = 1e30
+
 # Field weights must be at least 1, as in Elasticsearch's combined_fields: a
 # weight multiplies how often a word counts, and a word counts at least once.
 # The upper bound keeps every weighted length finite in a 32-bit float.
@@ -57,9 +64,9 @@ def bm25_idf(n: float, df: float) -> float:
 
 
 def check_bm25_params(k1: float, b: float) -> None:
-    """k1 must be a finite number >= 0, and b between 0 and 1."""
-    if not (math.isfinite(k1) and k1 >= 0 and 0 <= b <= 1):
-        raise ValueError(f"need a finite k1 >= 0 and 0 <= b <= 1, got k1={k1}, b={b}")
+    """k1 must be a number from 0 to ``MAX_K1``, and b one from 0 to 1."""
+    if not (0 <= k1 <= MAX_K1 and 0 <= b <= 1):
+        raise ValueError(f"need 0 <= k1 <= {MAX_K1:g} and 0 <= b <= 1, got k1={k1}, b={b}")
 
 
 def bm25_tf(

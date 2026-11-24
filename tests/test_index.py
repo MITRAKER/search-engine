@@ -18,6 +18,7 @@ from searchengine.index import (
 )
 from searchengine.scoring import (
     MAX_FIELD_WEIGHT,
+    MAX_K1,
     MIN_FIELD_WEIGHT,
     float32,
     lucene_weighted_length,
@@ -453,6 +454,17 @@ def test_bm25_parameters_are_checked_before_scoring(options):
     """Checked up front, even when nothing matches (k1 = inf would give NaN)."""
     with pytest.raises(ValueError, match="k1"):
         make_index("cat").search("dog", options=options)
+
+
+def test_a_k1_too_large_for_32_bit_scores_is_refused():
+    """With k1 = 3e38, (1 + k1) * idf overflows a 32-bit float, and the score
+    would be NaN. The largest k1 allowed gives 0, as in Elasticsearch: 1 plus
+    the tiny freq / k1 rounds to 1."""
+    index = make_index("cat", "dog", "bird", "fish", "cat dog")
+    with pytest.raises(ValueError, match="k1"):
+        index.search("bird", options=SearchOptions(k1=3e38))
+    hits = index.search("bird", options=SearchOptions(k1=MAX_K1))
+    assert [(hit.doc_id, hit.score) for hit in hits] == [("3", 0.0)]
 
 
 def test_options_must_be_search_options(sample_index):
