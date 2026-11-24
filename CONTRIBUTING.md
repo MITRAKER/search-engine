@@ -38,7 +38,7 @@ checks one at a time:
 | Lint | `ruff check .` | likely bugs, unused code, security smells |
 | Format | `ruff format .` | inconsistent style (it fixes it for you) |
 | Types | `mypy` | type errors, unhandled `None`, wrong arguments |
-| JPL rules | `python scripts/check_jpl.py searchengine scripts tests` | recursion, unbounded loops, long functions, shared state, dynamic code |
+| JPL rules | `python scripts/check_jpl.py searchengine scripts tests` | recursion, unbounded loops, long functions, shared state, dynamic code, monkey-patching, attributes found by computed names |
 | Tests | `pytest -m "not integration" --cov --cov-fail-under=95` | broken behavior; coverage must stay at 95% or higher |
 | Integration | `make integration` | the two engines disagreeing on a real Elasticsearch (see below) |
 | Benchmark | `make scifact` | search quality on SciFact moving, in either engine (see below) |
