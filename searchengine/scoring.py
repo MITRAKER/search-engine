@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import math
 import struct
-from collections.abc import Mapping
+from array import array
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Final
 
 # Elasticsearch's defaults for BM25.
@@ -162,6 +163,87 @@ def _float32(value: float) -> float:
     except OverflowError:
         return -math.inf if value < 0 else math.inf
     return result
+
+
+# ---------- BM25 in 32-bit floats, step by step, as Lucene computes it ----------
+#
+# Lucene keeps scores in 32-bit floats and rounds after every +, -, * and /.
+# The functions below do the same, so their scores are Elasticsearch's, bit
+# for bit. One such step on 32-bit floats, done in a 64-bit Python float and
+# then rounded to 32 bits, gives exactly Java's 32-bit result: a 64-bit float
+# has more than twice as many digits, so rounding twice never differs from
+# rounding once. array("f") rounds a whole list at once, which is much
+# faster than calling ``_float32`` for every value.
+
+
+def _float32_all(values: Iterable[float]) -> list[float]:
+    """Round every value to the nearest 32-bit float, as ``float32`` does."""
+    return array("f", values).tolist()
+
+
+def _lucene_idf(n: int, dfs: Sequence[int]) -> float:
+    """A term's idf, or a phrase's, as Lucene computes it.
+
+    Each term's idf is computed in 64 bits and rounded to 32. A phrase's idf
+    is the sum of its terms' 32-bit idfs, added in 64 bits and rounded again.
+    """
+    return _float32(sum(_float32(bm25_idf(n, df)) for df in dfs))
+
+
+def _lucene_weight(idf: float, k1: float) -> float:
+    """The most a clause can score: (1 + k1) * idf, in 32-bit floats.
+
+    Elasticsearch's BM25 (its LegacyBM25Similarity) passes 1 + k1 to Lucene
+    as a boost, which multiplies the idf: its ``_explain`` shows "boost 2.2".
+    """
+    return _float32(_float32(1 + _float32(k1)) * idf)
+
+
+def _lucene_norm_inverse(length: int, avgdl: float, k1: float, b: float) -> float:
+    """1 / (k1 * (1 - b + b * length / avgdl)), each step in 32-bit floats.
+
+    ``length`` is the document length Lucene stores (one byte), and
+    ``avgdl`` the average length, already a 32-bit float. When the divisor
+    is 0 (k1 = 0, or b = 1 and a length of 0), Java's division gives
+    infinity, and the clause then scores its whole weight.
+    """
+    k1, b = _float32(k1), _float32(b)
+    share = _float32(_float32(b * _float32(length)) / avgdl)
+    divisor = _float32(k1 * _float32(_float32(1 - b) + share))
+    return math.inf if divisor == 0 else _float32(1 / divisor)
+
+
+def _lucene_freqs(counts: Sequence[Sequence[int]], weights: Sequence[float]) -> list[float]:
+    """How often a term (or phrase) counts in each document, as Lucene's
+    ``CombinedFieldQuery`` computes it.
+
+    ``counts`` holds one list per searched field, in field name order: how
+    many times the term occurs in that field of each document. ``weights``
+    holds the fields' weights, in the same order. Each count times its
+    field's weight is rounded to a 32-bit float, and these are added up in
+    32-bit floats. (With three fields or more, Lucene adds them in an order
+    set by its own heap, which can rarely change the last bit.)
+    """
+    freqs = [0.0] * len(counts[0])
+    for column, weight in zip(counts, weights, strict=True):
+        weight32 = _float32(weight)
+        weighted = array("f", [weight32 * count for count in column])
+        freqs = _float32_all([freq + part for freq, part in zip(freqs, weighted, strict=True)])
+    return freqs
+
+
+def _lucene_bm25(weight: float, freqs: Sequence[float], inverses: Sequence[float]) -> list[float]:
+    """One clause's score in each document: Lucene's BM25 in 32-bit floats.
+
+    weight - weight / (1 + freq * normInverse), which is BM25's
+    weight * freq / (freq + k1 * (1 - b + b * dl / avgdl)), rounded after
+    every step. ``freqs`` and ``inverses`` (from ``_lucene_norm_inverse``)
+    hold one value per document.
+    """
+    scaled = array("f", [freq * inverse for freq, inverse in zip(freqs, inverses, strict=True)])
+    divisors = array("f", [1 + value for value in scaled])
+    shares = array("f", [weight / divisor for divisor in divisors])
+    return _float32_all([weight - share for share in shares])
 
 
 def _check_weights(lengths: Mapping[str, int], weights: Mapping[str, float]) -> None:

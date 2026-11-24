@@ -1,7 +1,7 @@
 import math
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from searchengine import bm25_idf, bm25_tf, tfidf_idf, tfidf_tf
@@ -9,6 +9,11 @@ from searchengine.scoring import (
     JAVA_INT_MAX,
     MAX_FIELD_WEIGHT,
     MIN_FIELD_WEIGHT,
+    _lucene_bm25,
+    _lucene_freqs,
+    _lucene_idf,
+    _lucene_norm_inverse,
+    _lucene_weight,
     check_bm25_params,
     float32,
     lucene_length,
@@ -266,6 +271,91 @@ def test_weighted_lengths_and_totals_check_their_lengths(bad):
         lucene_weighted_length({"body": bad}, {"body": 1.0})
     with pytest.raises(ValueError, match="total lengths"):
         lucene_weighted_total({"body": bad}, {"body": 1.0})
+
+
+# ---------- BM25 in 32-bit floats, step by step, as Lucene computes it ----------
+#
+# Each example below picks values where rounding only once, at the end, gives
+# the neighbouring 32-bit float instead: so each would fail if a step lost
+# its rounding.
+
+
+def test_a_phrase_idf_adds_its_terms_32_bit_idfs():
+    """Lucene rounds each term's idf to 32 bits before adding them."""
+    idfs = bm25_idf(3, 1), bm25_idf(3, 3)
+    assert _lucene_idf(3, (1, 3)) == float32(float32(idfs[0]) + float32(idfs[1]))
+    assert _lucene_idf(3, (1, 3)) == float32(1.1143606) != float32(sum(idfs))
+    assert _lucene_idf(3, (1,)) == float32(idfs[0])  # a single term
+
+
+def test_the_weight_is_idf_times_one_plus_k1():
+    """Elasticsearch passes 1 + k1 to Lucene as a boost: its _explain shows "boost 2.2"."""
+    idf = float32(1.1143606)
+    assert _lucene_weight(idf, 1.2) == float32(float32(2.2) * idf)
+    assert _lucene_weight(idf, 0.0) == idf
+
+
+def test_weighted_counts_are_rounded_before_they_are_added():
+    """Body 1 time at 1.3, title 3 times at 1.7: exactly 6.4. Lucene rounds
+    each product to a 32-bit float, then their sum: 6.4000006, the next
+    32-bit float up from 6.4."""
+    assert _lucene_freqs([[1], [3]], [1.3, 1.7]) == [float32(6.4000006)]
+    assert float32(float32(1.3) * 1 + float32(1.7) * 3) == float32(6.4)
+    assert _lucene_freqs([[0, 2, 1], [1, 0, 0]], [1.0, 3.0]) == [3.0, 2.0, 1.0]
+
+
+@given(
+    st.lists(st.tuples(st.integers(0, 10_000), st.integers(0, 10_000)), min_size=1),
+    st.tuples(st.floats(1, 1000), st.floats(1, 1000)),
+)
+def test_lucene_freqs_match_rounding_one_value_at_a_time(rows, weights):
+    expected = []
+    for counts in rows:
+        freq = 0.0
+        for count, weight in zip(counts, weights, strict=True):
+            freq = float32(freq + float32(float32(weight) * count))
+        expected.append(freq)
+    columns = [[row[0] for row in rows], [row[1] for row in rows]]
+    assert _lucene_freqs(columns, weights) == expected
+
+
+def test_the_norm_inverse_rounds_every_step():
+    """1 / (1.2 * (0.25 + 0.75 * 1 / 4)) is 1.9047619 rounded once; Lucene's
+    steps give the 32-bit float below it."""
+    assert _lucene_norm_inverse(1, 4.0, 1.2, 0.75) == float32(1.9047618)
+    assert float32(1 / (1.2 * (1 - 0.75 + 0.75 * 1 / 4.0))) == float32(1.9047619)
+
+
+@pytest.mark.parametrize(("length", "k1", "b"), [(7, 0.0, 0.75), (0, 1.2, 1.0), (7, 1e-50, 0.5)])
+def test_the_norm_inverse_is_infinite_when_its_divisor_is_zero(length, k1, b):
+    """Java's division by a 32-bit zero gives infinity, where Python's raises.
+    (1e-50 is 0 as a 32-bit float.) A clause then scores its whole weight."""
+    inverse = _lucene_norm_inverse(length, 4.0, k1, b)
+    assert inverse == math.inf
+    assert _lucene_bm25(2.5, [3.0], [inverse]) == [2.5]
+
+
+@given(
+    st.floats(min_value=0, max_value=100, width=32),
+    st.lists(
+        st.tuples(
+            st.floats(min_value=1, max_value=1e7, width=32),
+            st.floats(min_value=0, max_value=1e6, width=32) | st.just(math.inf),
+        )
+    ),
+)
+@example(1.068413496017456, [(2.5, 0.4261632263660431)])  # 0.5511242, or 0.55112416 unrounded
+def test_lucene_bm25_matches_rounding_one_value_at_a_time(weight, rows):
+    """array("f") rounds a whole list at once; it must give the same bits as
+    float32() after every step. The example needs freq * normInverse rounded
+    before 1 is added."""
+    expected = [
+        float32(weight - float32(weight / float32(1 + float32(freq * inverse))))
+        for freq, inverse in rows
+    ]
+    freqs = [freq for freq, _ in rows]
+    inverses = [inverse for _, inverse in rows]
+    assert _lucene_bm25(weight, freqs, inverses) == expected
 
 
 # ---------- BM25 parameters ----------
