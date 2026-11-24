@@ -422,7 +422,7 @@ Python and names the tool that enforces it. The short version:
 3. **No unbounded memory growth.** Data files are read one line at a time,
    and a line may be at most 10 MB. A saved index is read whole, so its file
    may be at most 500 MB, and `save()` refuses to write a larger one. It is
-   read 1 MB at a time, so loading a small file takes little memory. Result
+   read 1 MiB at a time, so loading a small file takes little memory. Result
    lists are capped (1,000 hits, 50 spelling candidates).
 4. **Short functions.** At most 60 lines and complexity 10.
 5. **Check for the impossible.** Every public function validates its inputs
