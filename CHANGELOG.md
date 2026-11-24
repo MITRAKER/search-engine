@@ -100,6 +100,27 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `searchengine.es_dsl`, the code the engine uses. The recorded scores did
   not change.
 
+### Fixed
+
+- `load()` reads an index file 1 MiB at a time, so loading a small file no
+  longer reserves memory for the largest file allowed.
+- `save()` refuses, before writing anything, an index that `load()` would
+  refuse as too large.
+- Every bad index file raises the same `ValueError`, which names the file.
+  Field names, spelling entries and document ids get the limits an index
+  gives them. A number too long for Python to read counts as bad JSON, in
+  index files and in JSON Lines files alike.
+- `parse()` takes only True or False for `fuzzy`, and
+  `resolve_field_weights` checks its field names.
+- A huge number given as a field weight, `k1` or a scoring statistic raises
+  `ValueError`, not `OverflowError`. A statistic may be at most the largest
+  value of the Java type Lucene keeps it in, and `bm25_tf` needs an average
+  length of at least 1, so no score is infinite or NaN.
+- The query length limit leaves room for the two quotes of a phrase of 64
+  of the longest words: it is now 16,385 characters.
+- Indexing and fuzzy search no longer check every token and every candidate
+  word again, which had made them up to 10% slower.
+
 ## [0.1.0] - 2026-11-17
 
 ### Added
