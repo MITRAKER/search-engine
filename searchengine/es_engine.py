@@ -32,6 +32,7 @@ from .es_dsl import (
     build_search_body,
     build_suggest_request,
     check_fields,
+    flat_settings,
     index_fingerprint,
     index_mappings,
     index_settings,
@@ -55,6 +56,10 @@ BULK_CHUNK_SIZE: Final = 500  # documents per bulk request
 # http.max_content_length (100 MB), and a document may be 10 MB.
 BULK_CHUNK_BYTES: Final = 10 * 2**20
 _INDEX_NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
+# The live settings that must be ours, as flat_settings() writes them, except
+# k1 and b, which are compared as numbers.
+_COMPARED_SETTINGS: Final = ("index.analysis.", "index.similarity.")
+_BM25_SETTINGS: Final = frozenset({"index.similarity.default.k1", "index.similarity.default.b"})
 
 
 def default_url() -> str:
@@ -64,6 +69,15 @@ def default_url() -> str:
 
 class IndexingError(RuntimeError):
     """Elasticsearch rejected documents in a bulk request."""
+
+
+def _compared(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The analysis and similarity entries of flat settings, but k1 and b."""
+    return {
+        name: value
+        for name, value in settings.items()
+        if name.startswith(_COMPARED_SETTINGS) and name not in _BM25_SETTINGS
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,15 +127,18 @@ class ElasticsearchEngine:
     def create_index(self, *, recreate: bool = False) -> bool:
         """Create the index. Returns False if it already existed and was kept.
 
-        An existing index is kept only if this engine made it, with the same
-        settings and fields (its fingerprint says so), it still has one shard
-        and the same k1 and b, and the last load into it finished.
+        An existing index is kept only if it is the one this engine makes:
+        this engine made it, with the same settings and fields (its
+        fingerprint says so), and it still has one shard, the same k1 and b,
+        and exactly the analysis settings and mappings this engine sends. And
+        the last load into it must have finished. Otherwise it raises
+        ValueError, and the index is left as it is.
         """
         if not isinstance(recreate, bool):
             raise TypeError("recreate must be True or False")
         exists = bool(self.client.indices.exists(index=self.index))
         if exists and not recreate:
-            self._check_index()
+            self._check_complete(self._check_identity())
             return False
         if exists:
             self.client.indices.delete(index=self.index)
@@ -145,11 +162,17 @@ class ElasticsearchEngine:
             raise ValueError(f"{self.index!r} names {len(entries)} indices, not one")
         return dict(entries[0])
 
-    def _check_index(self) -> None:
-        """An index made in any other way would score differently, or miss documents."""
+    def _check_identity(self) -> dict[str, Any]:
+        """Refuse an index that would score differently from the one this engine makes.
+
+        The fingerprint in the ``_meta`` says how the index was made. But k1,
+        b and the analyzers can be changed on a closed index, and a field's
+        search_analyzer or norms on an open one, and the ``_meta`` stays. So
+        what the index is now is compared with what this engine sends.
+        Returns the index's ``_meta``.
+        """
         response = self.client.indices.get_settings(index=self.index, flat_settings=True)
         settings = self._only(response.body)["settings"]
-        # k1 and b can be changed on a closed index, so check what they are now.
         prefix = "index.similarity.default."
         found = (settings.get(prefix + "k1"), settings.get(prefix + "b"))
         if None in found or (float(found[0]), float(found[1])) != (self.k1, self.b):
@@ -159,13 +182,27 @@ class ElasticsearchEngine:
         shards = settings.get("index.number_of_shards")
         if shards != "1":  # a split or shrunk copy keeps the _meta, not the shard count
             raise ValueError(f"index {self.index!r} has {shards} shards, not 1; recreate it")
-        mappings = self._only(self.client.indices.get_mapping(index=self.index).body)
-        meta = mappings["mappings"].get("_meta", {})
+        response = self.client.indices.get_mapping(index=self.index)
+        mappings = dict(self._only(response.body)["mappings"])
+        meta = dict(mappings.pop("_meta", {}))
         if meta.get("fingerprint") != self.fingerprint:
             raise ValueError(
                 f"index {self.index!r} was not made by this engine with these settings "
                 "and fields; recreate it"
             )
+        if _compared(settings) != _compared(flat_settings(self.settings)):
+            raise ValueError(
+                f"index {self.index!r} has other analysis or similarity settings than "
+                "this engine makes; recreate it"
+            )
+        if mappings != self.mappings:
+            raise ValueError(
+                f"index {self.index!r} has other mappings than this engine makes; recreate it"
+            )
+        return meta
+
+    def _check_complete(self, meta: Mapping[str, Any]) -> None:
+        """Refuse an index whose last load did not finish: it may miss documents."""
         if meta.get("complete") is not True:
             raise ValueError(
                 f"index {self.index!r} was not filled completely (a load failed or was "

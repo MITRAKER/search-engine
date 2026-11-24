@@ -20,6 +20,7 @@ from searchengine.es_dsl import (
     MAX_CATEGORY_LENGTH,
     MAX_EXPLAIN_LINES,
     MAX_PREFIX_LENGTH,
+    MAX_SETTING_GROUPS,
     PLAIN_ANALYZER,
     SPELLING_FIELD,
     WORD_SEPARATORS,
@@ -32,12 +33,13 @@ from searchengine.es_dsl import (
     build_suggest_request,
     check_fields,
     explanation_lines,
+    flat_settings,
     index_fingerprint,
     index_mappings,
     index_settings,
 )
 from searchengine.index import MAX_FIELDS, MAX_QUERY_LENGTH, MAX_QUERY_TERMS, MAX_RESULTS
-from tests.fake_es import engine_mappings
+from tests.fake_es import engine_mappings, engine_settings
 
 WEIGHTS = {"title": 3.0, "body": 1.0}
 
@@ -145,6 +147,39 @@ def test_k1_and_b_are_sent_as_floats_so_1_and_1_0_make_the_same_index():
     bm25 = ints["similarity"]["default"]
     assert (type(bm25["k1"]), type(bm25["b"])) == (float, float)  # JSON: "1.0", not "1"
     assert index_fingerprint(ints, index_mappings()) == index_fingerprint(floats, index_mappings())
+
+
+def test_flat_settings_are_what_elasticsearch_returns_for_our_index():
+    # So the engine can compare an index's live settings with its own.
+    assert flat_settings(index_settings()) == engine_settings()
+
+
+def test_flat_settings_join_names_and_write_every_value_as_text():
+    settings = {"a": {"b": 1, "c": 0.5, "d": True, "e": ["x", 2]}, "f": "g", "h": {}}
+    assert flat_settings(settings) == {
+        "index.a.b": "1",
+        "index.a.c": "0.5",
+        "index.a.d": "true",
+        "index.a.e": ["x", "2"],
+        "index.f": "g",
+    }
+
+
+@pytest.mark.parametrize(
+    "settings", ["analysis", {"a": None}, {"a": [["x"]]}, {"a": [{"b": 1}]}, {1: "x"}, {"a": (1,)}]
+)
+def test_flat_settings_take_only_what_settings_can_hold(settings):
+    with pytest.raises(TypeError, match="setting"):
+        flat_settings(settings)
+
+
+def test_flat_settings_are_bounded():
+    # With the top level, MAX_SETTING_GROUPS groups at most.
+    most = {f"g{n}": {"v": 1} for n in range(MAX_SETTING_GROUPS - 1)}
+    assert len(flat_settings(most)) == MAX_SETTING_GROUPS - 1
+    too_many = most | {"one_more": {"v": 1}}
+    with pytest.raises(ValueError, match=f"at most {MAX_SETTING_GROUPS} groups"):
+        flat_settings(too_many)
 
 
 # ---------- queries ----------

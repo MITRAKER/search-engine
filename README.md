@@ -76,7 +76,7 @@ from searchengine.datasets import load_jsonl
 from searchengine.es_engine import ElasticsearchEngine
 
 engine = ElasticsearchEngine()  # $ES_URL, default http://localhost:9200
-if engine.create_index():  # False when it already exists
+if engine.create_index():  # False when it reuses the index that is there
     engine.index_documents(load_jsonl())  # the sample data
 result = engine.search("inverted index", category="indexing")
 print(result.total, result.facets)  # matches, and counts per category

@@ -611,12 +611,27 @@ index, updating its settings and opening it again (no reindexing is needed,
 since BM25 only uses them at search time). So the engine treats them as part
 of the index: it refuses a search that asks for other values, and refuses to
 reuse an index that has other ones. It sends them as floats: JSON writes 1
-and 1.0 differently, and `k1=1` must make the same index as `k1=1.0`. More
-generally, it stores a fingerprint (a SHA-256 hash) of its settings and
-mappings in the index, in the mapping's `_meta`, and reuses an index only if
-it finds its own fingerprint there. An index made by hand, or with another
-analyzer, other fields or another version of this code, is refused, and so
-is one with more than one shard.
+and 1.0 differently, and `k1=1` must make the same index as `k1=1.0`.
+
+**Only our own index is reused.** An index that scores differently would
+quietly give other results. So the engine checks an existing index before it
+reuses it:
+
+- *Who made it.* The engine stores a fingerprint (a SHA-256 hash) of its
+  settings and mappings in the index, in the mapping's `_meta`, a place for
+  an application's own notes. An index made by hand has no fingerprint. One
+  made with another analyzer, other fields or other k1 and b has another
+  one, and so has one made by a version of this code that builds other
+  settings or mappings.
+- *What it is now.* The fingerprint only says how the index was made, and
+  the `_meta` stays when the index changes. k1, b and the analyzers can be
+  changed on a closed index, and a field's `search_analyzer` or `norms` on an
+  open one. So the engine also reads the live settings and mapping. It wants
+  one shard, our k1 and b, and exactly our analysis settings and mapping.
+  Elasticsearch returns every setting as text (`"255"`, not `255`), and it
+  fills some defaults into a mapping. So `flat_settings()` writes our
+  settings as that text, and `index_mappings()` writes the mapping with
+  those defaults. Then a plain equality test compares them.
 
 **`combined_fields` for BM25F.** There are two families of multi-field
 queries, and the difference is a classic interview topic:
@@ -722,7 +737,10 @@ does the input and output (`es_engine.py`). Each layer gets its own tests:
    `test_cli_es.py`): a small class with the methods the engine calls. It
    records what was sent and returns canned answers, including errors such
    as a 404 or a refused connection. This checks the shell's logic: bulk
-   chunking, reading responses, error messages.
+   chunking, reading responses, error messages. A fake is only as good as
+   its answers, so the settings and mapping it returns for our index were
+   recorded from a live server, and an integration test checks that the
+   server still answers the same.
 3. **The real thing** (`tests/test_es_integration.py`, marked `integration`):
    the 25 sample documents go into both engines, and 40 word queries (OR and
    AND, four weightings) must return the same documents in the same order,

@@ -127,6 +127,59 @@ def test_an_existing_index_with_more_shards_is_refused():
         engine.create_index()
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("index.analysis.analyzer.scratch_english.filter", ["lowercase"]),  # no stemming
+        ("index.analysis.tokenizer.words.pattern", "\\W+"),
+        ("index.analysis.filter.max_token_length.max", "100"),
+        ("index.analysis.filter.extra.type", "lowercase"),  # a setting we do not make
+        ("index.similarity.default.type", "LMDirichlet"),
+        ("index.analysis.filter.lucene_english_stop.stopwords", None),  # one we make, gone
+    ],
+)
+def test_an_index_whose_analysis_was_changed_is_refused(name, value):
+    # Analysis settings can be changed on a closed index, and the _meta stays.
+    engine, fake = make_engine(existing=True)
+    fake.settings[name] = value
+    if value is None:
+        del fake.settings[name]
+    with pytest.raises(ValueError, match="other analysis or similarity settings than this engine"):
+        engine.create_index()
+
+
+def test_settings_that_do_not_change_scores_are_not_compared():
+    engine, fake = make_engine(existing=True)
+    fake.settings |= {"index.number_of_replicas": "2", "index.refresh_interval": "30s"}
+    fake.settings["index.similarity.default.k1"] = "1.20"  # k1 and b are compared as numbers
+    assert engine.create_index() is False
+
+
+@pytest.mark.parametrize(
+    ("field", "change"),
+    [
+        ("title", {"search_analyzer": "standard"}),  # each can be changed on an open index
+        ("body", {"search_analyzer": "standard"}),
+        ("body", {"norms": False}),  # then a document's length no longer counts
+        ("category", {"ignore_above": 10}),
+        ("abstract", {"type": "text"}),  # a field we do not map
+    ],
+)
+def test_an_index_whose_mapping_was_changed_is_refused(field, change):
+    engine, fake = make_engine(existing=True)
+    properties = fake.mappings["properties"]
+    properties[field] = properties.get(field, {}) | change
+    with pytest.raises(ValueError, match="other mappings than this engine makes; recreate it"):
+        engine.create_index()
+
+
+def test_an_index_that_maps_new_fields_by_itself_is_refused():
+    engine, fake = make_engine(existing=True)
+    fake.mappings["dynamic"] = "true"
+    with pytest.raises(ValueError, match="other mappings than this engine makes"):
+        engine.create_index()
+
+
 def test_recreate_must_be_true_or_false():
     engine, fake = make_engine(existing=True)
     with pytest.raises(TypeError, match="True or False"):

@@ -1,7 +1,10 @@
 """A stand-in for the Elasticsearch client, for unit tests without a server.
 
 It records every call and answers with canned responses, so a test can check
-both what the engine sends and how it reads the answer.
+both what the engine sends and how it reads the answer. Its index answers as
+Elasticsearch 9.5.5 does for an index this engine made: the settings and the
+mapping in engine_settings() and engine_mappings() were recorded from a live
+server, and test_es_integration.py checks that it still answers so.
 """
 
 from __future__ import annotations
@@ -12,15 +15,53 @@ from typing import Any, cast
 from elastic_transport import ApiResponseMeta, HttpHeaders, NodeConfig
 from elasticsearch import Elasticsearch, NotFoundError
 
-from searchengine.es_dsl import index_fingerprint, index_mappings, index_settings
+from searchengine.es_dsl import flat_settings, index_fingerprint, index_mappings, index_settings
+
+
+def engine_settings() -> dict[str, Any]:
+    """What Elasticsearch 9.5.5 answers to GET <index>/_settings?flat_settings=true
+    for an index that an engine with the default k1 and b made, without the
+    entries that differ from index to index (its name, uuid, creation date,
+    version and data tier).
+    """
+    stopwords = "a an and are as at be but by for if in into is it no not of on or such"
+    stopwords += " that the their then there these they this to was will with"
+    return {
+        "index.analysis.analyzer.plain.filter": ["lowercase", "max_token_length"],
+        "index.analysis.analyzer.plain.tokenizer": "words",
+        "index.analysis.analyzer.plain.type": "custom",
+        "index.analysis.analyzer.scratch_english.filter": [
+            "lowercase",
+            "max_token_length",
+            "lucene_english_stop",
+            "porter_stem",
+        ],
+        "index.analysis.analyzer.scratch_english.tokenizer": "words",
+        "index.analysis.analyzer.scratch_english.type": "custom",
+        "index.analysis.analyzer.scratch_words.filter": [
+            "lowercase",
+            "max_token_length",
+            "lucene_english_stop",
+        ],
+        "index.analysis.analyzer.scratch_words.tokenizer": "words",
+        "index.analysis.analyzer.scratch_words.type": "custom",
+        "index.analysis.filter.lucene_english_stop.stopwords": stopwords.split(),
+        "index.analysis.filter.lucene_english_stop.type": "stop",
+        "index.analysis.filter.max_token_length.max": "255",
+        "index.analysis.filter.max_token_length.type": "length",
+        "index.analysis.tokenizer.words.pattern": "[^\\p{L}\\p{M}\\p{N}]+",
+        "index.analysis.tokenizer.words.type": "pattern",
+        "index.number_of_replicas": "0",
+        "index.number_of_shards": "1",
+        "index.similarity.default.b": "0.75",
+        "index.similarity.default.k1": "1.2",
+        "index.similarity.default.type": "BM25",
+    }
 
 
 def engine_mappings() -> dict[str, Any]:
     """What Elasticsearch 9.5.5 answers to GET <index>/_mapping for an index
-    that an engine with the default fields made, without its _meta.
-
-    Recorded from a live server; test_es_integration.py checks it still is.
-    """
+    that an engine with the default fields made, without its _meta."""
     return {
         "dynamic": "false",
         "properties": {
@@ -90,6 +131,7 @@ class FakeIndices:
     def create(self, **kwargs: Any) -> Response:
         self.es.record("indices.create", kwargs)
         self.es.existing = True
+        self.es.settings = flat_settings(kwargs["settings"])  # as Elasticsearch keeps them
         self.es.mappings = kwargs["mappings"]
         return Response({"acknowledged": True})
 
@@ -132,11 +174,7 @@ class FakeElasticsearch:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.indices = FakeIndices(self)
         self.existing = existing
-        self.settings: dict[str, str] = {
-            "index.similarity.default.k1": "1.2",
-            "index.similarity.default.b": "0.75",
-            "index.number_of_shards": "1",
-        }
+        self.settings: dict[str, Any] = engine_settings()
         # As an engine with the default settings made it, and filled it.
         fingerprint = index_fingerprint(index_settings(), index_mappings())
         self.mappings: dict[str, Any] = engine_mappings() | {

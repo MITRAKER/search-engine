@@ -22,10 +22,11 @@ from elasticsearch import Elasticsearch
 
 from searchengine import Hit, InvertedIndex, SearchOptions, analyze_tokens
 from searchengine.datasets import load_jsonl
+from searchengine.es_dsl import ANALYZER, flat_settings
 from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError, default_url
 from searchengine.index import MAX_RESULTS
 from searchengine.scoring import float32
-from tests.fake_es import engine_mappings
+from tests.fake_es import engine_mappings, engine_settings
 
 pytestmark = pytest.mark.integration
 
@@ -93,6 +94,17 @@ def scratch_index(client: Elasticsearch) -> Iterator[ElasticsearchEngine]:
     """An empty index for one test, deleted afterwards."""
     engine = _engine(client, "scratch")
     try:
+        yield engine
+    finally:
+        engine.delete_index()
+
+
+@pytest.fixture
+def filled_index(client: Elasticsearch) -> Iterator[ElasticsearchEngine]:
+    """The sample data in an index of its own, for one test that changes it."""
+    engine = _engine(client, "filled")
+    try:
+        engine.index_documents(load_jsonl())
         yield engine
     finally:
         engine.delete_index()
@@ -236,6 +248,43 @@ def test_the_server_keeps_the_mapping_exactly_as_the_engine_sends_it(scratch_ind
     meta = live.pop("_meta")
     assert live == scratch_index.mappings == engine_mappings()
     assert meta == {"fingerprint": scratch_index.fingerprint, "complete": False}
+
+
+def test_the_server_keeps_the_settings_as_flat_settings_writes_them(scratch_index, client):
+    """So the engine can compare an index's live settings with its own, and the
+    fake client, which answers with engine_settings(), answers like the server."""
+    name = scratch_index.index
+    live = client.indices.get_settings(index=name, flat_settings=True).body[name]["settings"]
+    ours = flat_settings(scratch_index.settings)
+    assert {key: value for key, value in live.items() if key in ours} == ours == engine_settings()
+    compared = ("index.analysis.", "index.similarity.")
+    assert {key for key in live if key.startswith(compared)} <= set(ours)
+
+
+def test_an_index_whose_analyzer_was_changed_while_closed_is_refused(filled_index, client):
+    name = filled_index.index
+    client.indices.close(index=name)
+    analyzer = {"type": "custom", "tokenizer": "words", "filter": ["lowercase"]}
+    client.indices.put_settings(
+        index=name, settings={"analysis": {"analyzer": {ANALYZER: analyzer}}}
+    )
+    client.indices.open(index=name, wait_for_active_shards="1")
+    with pytest.raises(ValueError, match="other analysis or similarity settings"):
+        ElasticsearchEngine(client, index=name).create_index()
+
+
+@pytest.mark.parametrize(
+    ("fields", "change"),
+    [(["title", "body"], {"search_analyzer": "standard"}), (["body"], {"norms": False})],
+)
+def test_an_index_whose_mapping_was_changed_while_open_is_refused(
+    filled_index, client, fields, change
+):
+    mapped = filled_index.mappings["properties"]
+    properties = {field: mapped[field] | change for field in fields}
+    client.indices.put_mapping(index=filled_index.index, properties=properties)
+    with pytest.raises(ValueError, match="other mappings than this engine makes"):
+        ElasticsearchEngine(client, index=filled_index.index).create_index()
 
 
 def test_an_index_made_for_other_fields_is_refused(engines, client):

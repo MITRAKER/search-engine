@@ -56,6 +56,7 @@ HIGHLIGHT_TAGS: Final = ("<mark>", "</mark>")
 # (1,000,000 characters) and fails the whole search, unless the request sets a
 # lower limit: then it highlights only the start of a longer field.
 HIGHLIGHT_MAX_OFFSET: Final = 999_999
+MAX_SETTING_GROUPS: Final = 100  # nested groups in index settings; index_settings() makes 14
 _FIELD_NAME: Final = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 
@@ -150,13 +151,54 @@ def index_settings(k1: float = DEFAULT_K1, b: float = DEFAULT_B) -> dict[str, An
     }
 
 
+def flat_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """Index settings as Elasticsearch returns them with ``flat_settings=true``.
+
+    Nested names are joined with dots under "index.", as Elasticsearch stores
+    the settings ``index_settings`` makes. Every value becomes text: a string
+    stays as it is, a number or True or False becomes its JSON text, and a
+    list becomes a list of those. That is what Elasticsearch returns for the
+    values ``index_settings`` sends. It writes some floats differently (1e-05
+    as "1.0E-5"), so the engine compares k1 and b as numbers instead.
+    """
+    if not isinstance(settings, Mapping):
+        raise TypeError("settings must be a mapping")
+    flat: dict[str, Any] = {}
+    groups: list[tuple[str, Mapping[str, Any]]] = [("index.", settings)]
+    for _ in range(MAX_SETTING_GROUPS):
+        prefix, group = groups.pop()
+        for name, value in group.items():
+            if not isinstance(name, str):
+                raise TypeError(f"setting names must be str, not {type(name).__name__}")
+            if isinstance(value, Mapping):
+                groups.append((f"{prefix}{name}.", value))
+            elif isinstance(value, list):
+                flat[prefix + name] = [_setting_text(item) for item in value]
+            else:
+                flat[prefix + name] = _setting_text(value)
+        if not groups:
+            return flat
+    raise ValueError(f"settings may have at most {MAX_SETTING_GROUPS} groups")
+
+
+def _setting_text(value: object) -> str:
+    """One setting as Elasticsearch stores it: as text."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bool, int, float)):
+        return json.dumps(value)
+    raise TypeError(f"a setting must be a str, number, list or mapping, not {type(value).__name__}")
+
+
 def index_fingerprint(settings: Mapping[str, Any], mappings: Mapping[str, Any]) -> str:
     """A hash of the settings and mappings an index is made with.
 
     The engine stores it in the index (in the mapping's ``_meta``) and reuses
     an index only if it finds its own fingerprint there. So an index made
     with another analyzer, other fields, other BM25 parameters or more
-    shards, by hand or by another version of this code, is never reused.
+    shards is never reused: not one made by hand, and not one made by a
+    version of this code that builds other settings or mappings. The hash
+    only says how an index was made; the engine also checks what it is now.
     """
     data = json.dumps([settings, mappings], sort_keys=True, ensure_ascii=True)
     return hashlib.sha256(data.encode("ascii")).hexdigest()
