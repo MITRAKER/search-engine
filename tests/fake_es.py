@@ -15,6 +15,36 @@ from elasticsearch import Elasticsearch, NotFoundError
 from searchengine.es_dsl import index_fingerprint, index_mappings, index_settings
 
 
+def engine_mappings() -> dict[str, Any]:
+    """What Elasticsearch 9.5.5 answers to GET <index>/_mapping for an index
+    that an engine with the default fields made, without its _meta.
+
+    Recorded from a live server; test_es_integration.py checks it still is.
+    """
+    return {
+        "dynamic": "false",
+        "properties": {
+            "body": {"analyzer": "scratch_english", "copy_to": ["spelling"], "type": "text"},
+            "category": {"type": "keyword"},
+            "id": {"type": "keyword"},
+            "spelling": {"analyzer": "scratch_words", "type": "text"},
+            "title": {
+                "analyzer": "scratch_english",
+                "copy_to": ["spelling"],
+                "fields": {
+                    "complete": {
+                        "analyzer": "plain",
+                        "doc_values": False,
+                        "max_shingle_size": 3,
+                        "type": "search_as_you_type",
+                    }
+                },
+                "type": "text",
+            },
+        },
+    }
+
+
 @dataclass
 class Response:
     """What the real client returns: the parsed JSON is in ``body``."""
@@ -109,7 +139,7 @@ class FakeElasticsearch:
         }
         # As an engine with the default settings made it, and filled it.
         fingerprint = index_fingerprint(index_settings(), index_mappings())
-        self.mappings: dict[str, Any] = index_mappings() | {
+        self.mappings: dict[str, Any] = engine_mappings() | {
             "_meta": {"fingerprint": fingerprint, "complete": True}
         }
         self.concrete: list[str] = []  # the indices an alias names; empty: not an alias

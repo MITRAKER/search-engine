@@ -106,15 +106,26 @@ def index_mappings(fields: Iterable[str] = DEFAULT_FIELDS) -> dict[str, Any]:
 
     The document id is also kept as a keyword, so results with the same score
     can be sorted by id, as ``InvertedIndex`` sorts them.
+
+    The mapping is written exactly as Elasticsearch 9.5.5 returns it from
+    ``GET _mapping``: ``copy_to`` as a list, and the two settings it fills in
+    for ``search_as_you_type``. So the engine can check that an index still
+    has this mapping by comparing the two for equality.
     """
     properties: dict[str, Any] = {
-        name: {"type": "text", "analyzer": ANALYZER, "copy_to": SPELLING_FIELD}
+        name: {"type": "text", "analyzer": ANALYZER, "copy_to": [SPELLING_FIELD]}
         for name in check_fields(fields)
     }
     if "title" in properties:
-        # search_as_you_type adds shingle and prefix sub-fields, for autocomplete.
+        # search_as_you_type adds shingle and prefix sub-fields, for autocomplete:
+        # shingles of up to 3 words, and no doc values (Elasticsearch's defaults).
         properties["title"]["fields"] = {
-            "complete": {"type": "search_as_you_type", "analyzer": PLAIN_ANALYZER}
+            "complete": {
+                "type": "search_as_you_type",
+                "analyzer": PLAIN_ANALYZER,
+                "doc_values": False,
+                "max_shingle_size": 3,
+            }
         }
     properties[SPELLING_FIELD] = {"type": "text", "analyzer": WORDS_ANALYZER}
     properties[FACET_FIELD] = {"type": "keyword"}  # exact values, for filters and facets

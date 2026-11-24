@@ -25,6 +25,7 @@ from searchengine.datasets import load_jsonl
 from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError, default_url
 from searchengine.index import MAX_RESULTS
 from searchengine.scoring import float32
+from tests.fake_es import engine_mappings
 
 pytestmark = pytest.mark.integration
 
@@ -225,6 +226,16 @@ def test_an_int_k1_reuses_an_index_made_with_the_same_float(client):
         assert ElasticsearchEngine(client, index=made.index, k1=1).create_index() is False
     finally:
         made.delete_index()
+
+
+def test_the_server_keeps_the_mapping_exactly_as_the_engine_sends_it(scratch_index, client):
+    """So the engine can compare an index's live mapping with its own, and the
+    fake client, which answers with engine_mappings(), answers like the server."""
+    name = scratch_index.index
+    live = client.indices.get_mapping(index=name).body[name]["mappings"]
+    meta = live.pop("_meta")
+    assert live == scratch_index.mappings == engine_mappings()
+    assert meta == {"fingerprint": scratch_index.fingerprint, "complete": False}
 
 
 def test_an_index_made_for_other_fields_is_refused(engines, client):

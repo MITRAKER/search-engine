@@ -37,6 +37,7 @@ from searchengine.es_dsl import (
     index_settings,
 )
 from searchengine.index import MAX_FIELDS, MAX_QUERY_LENGTH, MAX_QUERY_TERMS, MAX_RESULTS
+from tests.fake_es import engine_mappings
 
 WEIGHTS = {"title": 3.0, "body": 1.0}
 
@@ -72,11 +73,17 @@ def test_mappings_index_each_field_with_our_analyzer():
     assert mappings["dynamic"] == "false"  # other fields are stored, not indexed
     for name in ("title", "body"):
         assert properties[name]["analyzer"] == ANALYZER
-        assert properties[name]["copy_to"] == SPELLING_FIELD
+        assert properties[name]["copy_to"] == [SPELLING_FIELD]
     assert properties["title"]["fields"]["complete"]["type"] == "search_as_you_type"
     assert properties[SPELLING_FIELD]["analyzer"] == WORDS_ANALYZER
     assert properties[FACET_FIELD] == {"type": "keyword"}
     assert properties["id"] == {"type": "keyword"}  # to sort ties by id
+
+
+def test_mappings_are_written_as_elasticsearch_returns_them():
+    # copy_to as a list, and the settings Elasticsearch fills in for
+    # search_as_you_type: so a live mapping can be compared with ours.
+    assert index_mappings() == engine_mappings()
 
 
 def test_mappings_without_a_title_have_no_autocomplete():
