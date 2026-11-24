@@ -333,20 +333,30 @@ def test_documents_are_not_loaded_into_an_index_made_by_hand(client):
         engine.delete_index()
 
 
-def test_an_index_whose_load_stopped_is_refused_until_recreated(scratch_index):
+def test_an_index_whose_load_stopped_is_refused_until_recreated(filled_index, monkeypatch):
+    monkeypatch.setattr("searchengine.es_engine.BULK_CHUNK_SIZE", 1)  # send each document
+
     def stopped() -> Iterator[dict[str, str]]:
-        yield {"id": "1", "body": "loaded before the stop"}
+        yield {"id": "new", "body": "loaded before the stop"}
         raise KeyboardInterrupt  # as if someone pressed Ctrl-C while loading
 
     with pytest.raises(KeyboardInterrupt):
-        scratch_index.index_documents(stopped())
-    again = ElasticsearchEngine(scratch_index.client, index=scratch_index.index)
+        filled_index.index_documents(stopped())
+    again = ElasticsearchEngine(filled_index.client, index=filled_index.index)
     with pytest.raises(ValueError, match="was not filled completely"):
         again.create_index()
     assert again.create_index(recreate=True) is True
     again.index_documents([{"id": "1", "body": "loaded again"}])
-    reused = ElasticsearchEngine(scratch_index.client, index=scratch_index.index)
+    reused = ElasticsearchEngine(filled_index.client, index=filled_index.index)
     assert reused.create_index() is False
+
+
+def test_a_document_refused_before_anything_is_sent_leaves_the_index_as_it_was(filled_index):
+    with pytest.raises(TypeError, match="must be a string"):
+        filled_index.index_documents([{"id": "new", "body": "fine"}, {"id": "bad", "title": 42}])
+    again = ElasticsearchEngine(filled_index.client, index=filled_index.index)
+    assert again.create_index() is False  # still complete, so still reused
+    assert again.count() == 25
 
 
 def test_scores_equal_in_exact_arithmetic_tie_in_both_engines(scratch_index):

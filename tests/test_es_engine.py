@@ -249,6 +249,26 @@ def test_a_load_marks_the_index_unfinished_until_it_ends():
     ]
 
 
+def test_a_document_refused_before_anything_is_sent_leaves_the_index_as_it_was():
+    engine, fake = make_engine(existing=True)
+    with pytest.raises(TypeError, match="must be a string"):
+        engine.index_documents([{"id": "1", "title": "fine"}, {"id": "2", "title": 42}])
+    assert fake.called("bulk") == []
+    assert fake.called("indices.put_mapping") == []  # still marked complete
+    assert engine.create_index() is False  # so it is still reused
+
+
+def test_a_document_refused_after_the_first_request_leaves_the_index_unfinished(monkeypatch):
+    monkeypatch.setattr("searchengine.es_engine.BULK_CHUNK_SIZE", 2)
+    engine, fake = make_engine(existing=True)
+    with pytest.raises(TypeError, match="must be a string"):
+        engine.index_documents([*docs(2), {"id": "x", "title": 42}])
+    assert len(fake.called("bulk")) == 1
+    assert fake.mappings["_meta"]["complete"] is False
+    with pytest.raises(ValueError, match="was not filled completely"):
+        engine.create_index()
+
+
 def test_a_failed_load_leaves_the_index_marked_unfinished():
     engine, fake = make_engine(existing=True)
     fake.bulk_errors = {"1": "mapper_parsing_exception"}
@@ -264,6 +284,9 @@ def test_documents_are_sent_in_chunks_with_create_actions():
     assert engine.index_documents(docs(BULK_CHUNK_SIZE * 2 + 1)) == BULK_CHUNK_SIZE * 2 + 1
     sizes = [len(call["operations"]) // 2 for call in fake.called("bulk")]
     assert sizes == [BULK_CHUNK_SIZE, BULK_CHUNK_SIZE, 1]
+    # Marked unfinished once, before the first request, and complete at the end.
+    marks = [call["meta"]["complete"] for call in fake.called("indices.put_mapping")]
+    assert marks == [False, True]
     action, source = fake.called("bulk")[0]["operations"][:2]
     assert action == {"create": {"_index": "test", "_id": "0"}}  # ids become strings
     # The id stays in the document too: the index sorts equal scores by it.

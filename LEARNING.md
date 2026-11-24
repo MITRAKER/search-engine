@@ -661,12 +661,14 @@ require every weight to be at least 1.
   fills an index made another way, and never marks one as ours. A bulk load
   is not atomic: when one fails, Elasticsearch keeps the requests sent
   before, and every good document of the failing request, even those after
-  the bad one (4.4 compares this with `InvertedIndex.add_many`). So the
-  engine marks the index unfinished in its `_meta` while a load runs,
-  and does not reuse it until a load has finished, even after a crash. The
-  command line also deletes a half-built index, on an error or on Ctrl-C, and
-  with `--reindex` it checks every document of the file (`check_documents`)
-  before it deletes the old index.
+  the bad one (4.4 compares this with `InvertedIndex.add_many`). So just
+  before a load sends its first request, the engine marks the index
+  unfinished in its `_meta`. It does not reuse the index until a load has
+  finished, even after a crash. A document that our own check refuses stops
+  the load before its request is sent. If no request has gone out yet, the
+  index is left as it was. The command line also deletes a half-built index,
+  on an error or on Ctrl-C, and with `--reindex` it checks every document of
+  the file (`check_documents`) before it deletes the old index.
 - **Facets.** A `terms` aggregation counts the matches per category. The
   category filter goes in `post_filter`, which runs *after* the counting, so
   the counts still show every category and the user can switch with one click.
@@ -718,7 +720,7 @@ require every weight to be at least 1.
 | Fuzzy phrases | yes | not offered: phrase queries have no fuzziness, and intervals or span queries, which do, score differently |
 | "Did you mean" with a wrong first letter and one more typo ("xlastisearch") | corrects it | no suggestion: Lucene's spell checker keeps the first letter when it looks two edits away |
 | "Did you mean" between two equally close words | the one that occurs more often | the one in more documents |
-| A failed load | `add_many` keeps the documents before the bad one, and none after it | the failing bulk request still indexes its good documents, even after the bad one; a document our own check refuses stops the load before its request is sent. The index is marked unfinished and not reused |
+| A failed load | `add_many` keeps the documents before the bad one, and none after it | the failing bulk request still indexes its good documents, even after the bad one; a document our own check refuses stops the load before its request is sent. Once a request has gone out, the index is marked unfinished and not reused |
 
 Everything else gives the same results with the same scores, bit for bit:
 words in OR and AND mode, any field weights, and phrases on one field with

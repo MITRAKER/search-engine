@@ -230,15 +230,15 @@ class ElasticsearchEngine:
 
         A load is not atomic. When one fails, Elasticsearch keeps the requests
         sent before, and every good document of the failing request, even
-        those after the bad one; a document our own check refuses stops the
-        load before its request is sent. So the index is marked unfinished
-        while a load runs, and ``create_index`` will not reuse it until a load
-        finishes.
+        those after the bad one. So just before its first request, a load
+        marks the index unfinished, and ``create_index`` will not reuse it
+        until a load finishes. A document our own check refuses stops the
+        load before its request is sent: if no request was sent yet, the
+        index is left as it was.
         """
         if not self.client.indices.exists(index=self.index):
             raise ValueError(f"index {self.index!r} does not exist: create it first")
         self._check_identity()
-        self._mark(complete=False)
         added, size = 0, 0
         operations: list[dict[str, Any]] = []
         for doc in docs:
@@ -246,10 +246,10 @@ class ElasticsearchEngine:
             operations += [{"create": {"_index": self.index, "_id": source["id"]}}, source]
             size += len(json.dumps(source, ensure_ascii=False).encode("utf-8"))
             if len(operations) == 2 * BULK_CHUNK_SIZE or size >= BULK_CHUNK_BYTES:
-                added += self._bulk(operations)
+                added += self._bulk(operations, first=added == 0)
                 operations, size = [], 0
         if operations:
-            added += self._bulk(operations)
+            added += self._bulk(operations, first=added == 0)
         self.client.indices.refresh(index=self.index)
         self._mark(complete=True)
         return added
@@ -277,15 +277,18 @@ class ElasticsearchEngine:
             raise ValueError(f"document {source['id']}: field {SPELLING_FIELD!r} is reserved")
         return source
 
-    def _bulk(self, operations: list[dict[str, Any]]) -> int:
+    def _bulk(self, operations: list[dict[str, Any]], *, first: bool) -> int:
+        """Send one bulk request: the ``first`` of a load marks the index unfinished."""
+        if first:  # from now on, a load that stops leaves the index half filled
+            self._mark(complete=False)
         response = self.client.bulk(operations=operations).body
         items = [item["create"] for item in response["items"]]
         failed = [item for item in items if "error" in item]
         if failed:
-            first = failed[0]
+            failure = failed[0]
             raise IndexingError(
                 f"{len(failed)} of {len(items)} documents failed; "
-                f"first: id {first['_id']}: {first['error']['reason']}"
+                f"first: id {failure['_id']}: {failure['error']['reason']}"
             )
         return len(items)
 
