@@ -144,6 +144,15 @@ def test_an_existing_index_with_other_bm25_settings_is_refused():
         engine.create_index()
 
 
+def test_an_int_k1_reuses_the_index_made_with_the_same_float():
+    client, fake = fake_client(existing=True)
+    fake.settings["index.similarity.default.k1"] = "1.0"  # as Elasticsearch keeps k1=1.0
+    fake.mappings["_meta"]["fingerprint"] = ElasticsearchEngine(client, k1=1.0).fingerprint
+    engine = ElasticsearchEngine(client, index="test", k1=1)
+    assert engine.create_index() is False
+    assert (engine.k1, engine.b) == (1.0, 0.75)
+
+
 def test_recreate_deletes_the_old_index_first():
     engine, fake = make_engine(existing=True)
     assert engine.create_index(recreate=True) is True

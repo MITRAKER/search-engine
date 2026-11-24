@@ -124,12 +124,17 @@ def index_mappings(fields: Iterable[str] = DEFAULT_FIELDS) -> dict[str, Any]:
 
 
 def index_settings(k1: float = DEFAULT_K1, b: float = DEFAULT_B) -> dict[str, Any]:
-    """One shard, so scores use the same statistics as the from-scratch engine."""
+    """One shard, so scores use the same statistics as the from-scratch engine.
+
+    k1 and b are sent as floats. JSON writes the int 1 as "1" and the float
+    1.0 as "1.0", so without this k1=1 and k1=1.0 would make two indices with
+    different fingerprints, although they score the same.
+    """
     check_bm25_params(k1, b)
     return {
         "number_of_shards": 1,
         "number_of_replicas": 0,
-        "similarity": {"default": {"type": "BM25", "k1": k1, "b": b}},
+        "similarity": {"default": {"type": "BM25", "k1": float(k1), "b": float(b)}},
         "analysis": analysis_settings(),
     }
 

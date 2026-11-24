@@ -105,7 +105,7 @@ class ElasticsearchEngine:
         self.settings = index_settings(k1, b)
         self.mappings = index_mappings(self.fields)
         self.fingerprint = index_fingerprint(self.settings, self.mappings)
-        self.k1, self.b = k1, b
+        self.k1, self.b = float(k1), float(b)  # as index_settings sends them
         self.client = client if client is not None else Elasticsearch(default_url())
 
     # ---------- managing the index ----------

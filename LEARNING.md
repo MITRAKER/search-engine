@@ -610,11 +610,13 @@ statistics from all shards first, at the cost of an extra round trip.)
 index, updating its settings and opening it again (no reindexing is needed,
 since BM25 only uses them at search time). So the engine treats them as part
 of the index: it refuses a search that asks for other values, and refuses to
-reuse an index that has other ones. More generally, it stores a fingerprint
-(a SHA-256 hash) of its settings and mappings in the index, in the mapping's
-`_meta`, and reuses an index only if it finds its own fingerprint there. An
-index made by hand, or with another analyzer, other fields or another
-version of this code, is refused, and so is one with more than one shard.
+reuse an index that has other ones. It sends them as floats: JSON writes 1
+and 1.0 differently, and `k1=1` must make the same index as `k1=1.0`. More
+generally, it stores a fingerprint (a SHA-256 hash) of its settings and
+mappings in the index, in the mapping's `_meta`, and reuses an index only if
+it finds its own fingerprint there. An index made by hand, or with another
+analyzer, other fields or another version of this code, is refused, and so
+is one with more than one shard.
 
 **`combined_fields` for BM25F.** There are two families of multi-field
 queries, and the difference is a classic interview topic:

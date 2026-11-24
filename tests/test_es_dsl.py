@@ -133,6 +133,13 @@ def test_settings_reject_bad_bm25_parameters(k1, b):
         index_settings(k1, b)
 
 
+def test_k1_and_b_are_sent_as_floats_so_1_and_1_0_make_the_same_index():
+    ints, floats = index_settings(k1=1, b=1), index_settings(k1=1.0, b=1.0)
+    bm25 = ints["similarity"]["default"]
+    assert (type(bm25["k1"]), type(bm25["b"])) == (float, float)  # JSON: "1.0", not "1"
+    assert index_fingerprint(ints, index_mappings()) == index_fingerprint(floats, index_mappings())
+
+
 # ---------- queries ----------
 
 

@@ -217,6 +217,16 @@ def test_count_and_existing_index(engines, client):
         ElasticsearchEngine(client, index=es.index, k1=2.0).create_index()
 
 
+def test_an_int_k1_reuses_an_index_made_with_the_same_float(client):
+    made = ElasticsearchEngine(client, index=f"test-k1-{os.getpid()}", k1=1.0)
+    made.create_index(recreate=True)
+    try:
+        made.index_documents(load_jsonl())
+        assert ElasticsearchEngine(client, index=made.index, k1=1).create_index() is False
+    finally:
+        made.delete_index()
+
+
 def test_an_index_made_for_other_fields_is_refused(engines, client):
     _, es = engines
     other = ElasticsearchEngine(client, index=es.index, fields=["title", "body", "abstract"])
