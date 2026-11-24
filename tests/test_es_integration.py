@@ -313,6 +313,26 @@ def test_an_index_made_by_hand_is_refused(client, changes, message):
         engine.delete_index()
 
 
+def test_documents_are_not_loaded_into_an_index_made_by_hand(client):
+    """With our BM25 and one shard, but Elasticsearch's standard analyzer."""
+    engine = ElasticsearchEngine(client, index=f"test-by-hand-load-{os.getpid()}")
+    engine.delete_index()
+    bm25 = {"default": {"type": "BM25", "k1": engine.k1, "b": engine.b}}
+    standard = {"properties": {"title": {"type": "text"}, "body": {"type": "text"}}}
+    settings = {"number_of_shards": 1, "similarity": bm25}
+    client.indices.create(index=engine.index, settings=settings, mappings=standard)
+    try:
+        with pytest.raises(ValueError, match="not made by this engine"):
+            engine.index_documents(load_jsonl())
+        assert engine.count() == 0
+        mapping = client.indices.get_mapping(index=engine.index).body[engine.index]["mappings"]
+        assert "_meta" not in mapping  # not marked as ours
+        with pytest.raises(ValueError, match="not made by this engine"):
+            engine.create_index()
+    finally:
+        engine.delete_index()
+
+
 def test_an_index_whose_load_stopped_is_refused_until_recreated(scratch_index):
     def stopped() -> Iterator[dict[str, str]]:
         yield {"id": "1", "body": "loaded before the stop"}

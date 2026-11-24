@@ -235,6 +235,8 @@ def test_a_load_marks_the_index_unfinished_until_it_ends():
     engine.index_documents(docs(3))
     assert [name for name, _ in fake.calls] == [
         "indices.exists",
+        "indices.get_settings",  # is it the index this engine makes?
+        "indices.get_mapping",
         "indices.put_mapping",
         "bulk",
         "indices.refresh",
@@ -285,6 +287,34 @@ def test_documents_need_an_existing_index():
     with pytest.raises(ValueError, match="does not exist"):
         engine.index_documents(docs(1))
     assert fake.called("bulk") == []
+
+
+def test_documents_are_not_loaded_into_an_index_this_engine_did_not_make():
+    # Made by hand, with our BM25 and one shard but Elasticsearch's standard analyzer.
+    engine, fake = make_engine(existing=True)
+    fake.settings = {
+        "index.number_of_shards": "1",
+        "index.similarity.default.type": "BM25",
+        "index.similarity.default.k1": "1.2",
+        "index.similarity.default.b": "0.75",
+    }
+    fake.mappings = {"properties": {"title": {"type": "text"}, "body": {"type": "text"}}}
+    with pytest.raises(ValueError, match="not made by this engine"):
+        engine.index_documents(docs(3))
+    assert [name for name, _ in fake.calls] == [
+        "indices.exists",
+        "indices.get_settings",
+        "indices.get_mapping",
+    ]  # no documents, and no _meta that would make it look like ours
+
+
+def test_documents_are_not_loaded_into_an_index_changed_since_it_was_made():
+    engine, fake = make_engine(existing=True)
+    fake.mappings["properties"]["body"]["norms"] = False
+    with pytest.raises(ValueError, match="other mappings than this engine makes"):
+        engine.index_documents(docs(3))
+    assert fake.called("bulk") == []
+    assert fake.called("indices.put_mapping") == []
 
 
 def test_documents_are_checked_like_the_from_scratch_engine():

@@ -21,7 +21,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     with the same settings and fields (a fingerprint stored in the index says
     so), it still has one shard, the same k1 and b, and exactly the analysis
     settings and mapping this engine makes, and its last load finished. It
-    may be an alias of one index.
+    may be an alias of one index. Documents are only loaded into an index
+    that passes the same checks, though its last load need not have
+    finished.
   - Facet counts per category with a `post_filter`, HTML-escaped highlighted
     snippets (also for fields over a million characters), title autocomplete
     (`search_as_you_type`, every typed word must match), "did you mean" (a

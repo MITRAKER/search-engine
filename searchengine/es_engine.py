@@ -217,7 +217,11 @@ class ElasticsearchEngine:
         """Add documents with the bulk API, then refresh so they are searchable.
 
         The index must exist (``create_index``): otherwise Elasticsearch would
-        make one with its default analyzer. Each document is checked like
+        make one with its default analyzer. It must also be the index this
+        engine makes, as ``create_index`` checks before it reuses one, though
+        its last load need not have finished: otherwise the load would fill
+        an index that scores differently, and mark it as ours. Nothing is
+        sent to an index that fails this check. Each document is checked like
         ``InvertedIndex.add``. A bulk request holds an action line and a source
         line per document. A new request starts every BULK_CHUNK_SIZE
         documents, or sooner, once one holds BULK_CHUNK_BYTES of documents. We
@@ -233,6 +237,7 @@ class ElasticsearchEngine:
         """
         if not self.client.indices.exists(index=self.index):
             raise ValueError(f"index {self.index!r} does not exist: create it first")
+        self._check_identity()
         self._mark(complete=False)
         added, size = 0, 0
         operations: list[dict[str, Any]] = []

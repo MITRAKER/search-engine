@@ -657,10 +657,12 @@ require every weight to be at least 1.
   that Elasticsearch accepts. It uses the `create` action, so a duplicate id
   is an error instead of a silent overwrite. The index must exist first;
   otherwise Elasticsearch would create one by itself, with its default
-  analyzer. A bulk load is not atomic: when one fails, Elasticsearch keeps the
-  requests sent before, and every good document of the failing request, even
-  those after the bad one (4.4 compares this with `InvertedIndex.add_many`).
-  So the engine marks the index unfinished in its `_meta` while a load runs,
+  analyzer. It must also be our own index, checked as in 4.2: a load never
+  fills an index made another way, and never marks one as ours. A bulk load
+  is not atomic: when one fails, Elasticsearch keeps the requests sent
+  before, and every good document of the failing request, even those after
+  the bad one (4.4 compares this with `InvertedIndex.add_many`). So the
+  engine marks the index unfinished in its `_meta` while a load runs,
   and does not reuse it until a load has finished, even after a crash. The
   command line also deletes a half-built index, on an error or on Ctrl-C, and
   with `--reindex` it checks every document of the file (`check_documents`)
