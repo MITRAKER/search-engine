@@ -658,17 +658,22 @@ require every weight to be at least 1.
   is an error instead of a silent overwrite. The index must exist first;
   otherwise Elasticsearch would create one by itself, with its default
   analyzer. It must also be our own index, checked as in 4.2: a load never
-  fills an index made another way, and never marks one as ours. A bulk load
-  is not atomic: when one fails, Elasticsearch keeps the requests sent
-  before, and every good document of the failing request, even those after
-  the bad one (4.4 compares this with `InvertedIndex.add_many`). So just
-  before a load sends its first request, the engine marks the index
-  unfinished in its `_meta`. It does not reuse the index until a load has
-  finished, even after a crash. A document that our own check refuses stops
-  the load before its request is sent. If no request has gone out yet, the
-  index is left as it was. The command line also deletes a half-built index,
-  on an error or on Ctrl-C, and with `--reindex` it checks every document of
-  the file (`check_documents`) before it deletes the old index.
+  fills an index made another way, and never marks one as ours.
+- **A load that fails or stops.** A bulk load is not atomic: when one fails,
+  Elasticsearch keeps the requests sent before, and every good document of
+  the failing request, even those after the bad one (4.4 compares this with
+  `InvertedIndex.add_many`). So just before a load sends its first request,
+  the engine marks the index unfinished in its `_meta`. It does not reuse
+  the index until a load has finished, even after a crash. A document that
+  our own check refuses stops the load before its request is sent; if no
+  request has gone out yet, the index is left as it was. A load that
+  finishes records in `_meta` how many documents the index holds, and the
+  engine reuses the index only while it holds that many. This also catches
+  a copy: the `_reindex` API copies documents into an index made with our
+  mapping, `_meta` included, and a copy that stopped part-way holds fewer.
+  The command line also deletes a half-built index, on an error or on
+  Ctrl-C, and with `--reindex` it checks every document of the file
+  (`check_documents`) before it deletes the old index.
 - **Facets.** A `terms` aggregation counts the matches per category. The
   category filter goes in `post_filter`, which runs *after* the counting, so
   the counts still show every category and the user can switch with one click.

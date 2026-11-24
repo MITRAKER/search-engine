@@ -133,6 +133,7 @@ class FakeIndices:
         self.es.existing = True
         self.es.settings = flat_settings(kwargs["settings"])  # as Elasticsearch keeps them
         self.es.mappings = kwargs["mappings"]
+        self.es.documents = 0
         return Response({"acknowledged": True})
 
     def put_mapping(self, **kwargs: Any) -> Response:
@@ -178,8 +179,9 @@ class FakeElasticsearch:
         # As an engine with the default settings made it, and filled it.
         fingerprint = index_fingerprint(index_settings(), index_mappings())
         self.mappings: dict[str, Any] = engine_mappings() | {
-            "_meta": {"fingerprint": fingerprint, "complete": True}
+            "_meta": {"fingerprint": fingerprint, "complete": True, "documents": 25}
         }
+        self.documents = 25  # what count() answers; bulk() adds the documents it creates
         self.concrete: list[str] = []  # the indices an alias names; empty: not an alias
         self.bulk_errors: dict[str, str] = {}  # document id -> error reason
         self.search_responses: list[dict[str, Any]] = []
@@ -211,11 +213,12 @@ class FakeElasticsearch:
             if doc_id in self.bulk_errors:
                 item = {"_id": doc_id, "status": 409, "error": {"reason": self.bulk_errors[doc_id]}}
             items.append({"create": item})
+        self.documents += sum("error" not in item["create"] for item in items)
         return Response({"errors": bool(self.bulk_errors), "items": items})
 
     def count(self, **kwargs: Any) -> Response:
         self.record("count", kwargs)
-        return Response({"count": 25})
+        return Response({"count": self.documents})
 
     def search(self, **kwargs: Any) -> Response:
         self.record("search", kwargs)

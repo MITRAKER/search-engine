@@ -111,11 +111,34 @@ def test_an_existing_index_made_another_way_is_refused(mappings):
         engine.create_index()
 
 
-@pytest.mark.parametrize("meta", [{"complete": False}, {"complete": "yes"}, {}])
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"complete": False},
+        {"complete": "yes"},
+        {},
+        {"complete": False, "documents": 1},
+        {"complete": True},  # but no count
+        {"complete": True, "documents": "1"},
+        {"complete": True, "documents": True},  # True == 1 in Python
+    ],
+)
 def test_an_existing_index_whose_last_load_did_not_finish_is_refused(meta):
     engine, fake = make_engine(existing=True)
     fake.mappings["_meta"] = {"fingerprint": engine.fingerprint} | meta
+    fake.documents = 1
     with pytest.raises(ValueError, match="was not filled completely"):
+        engine.create_index()
+
+
+@pytest.mark.parametrize("documents", [5, 30])
+def test_an_index_that_holds_other_documents_than_its_last_load_left_is_refused(documents):
+    # As a partial copy made with _reindex, which carries our _meta, or an
+    # index whose documents were deleted or added since.
+    engine, fake = make_engine(existing=True)
+    fake.documents = documents
+    message = f"holds {documents} documents, not the 25 its last load left; recreate it"
+    with pytest.raises(ValueError, match=message):
         engine.create_index()
 
 
@@ -240,12 +263,13 @@ def test_a_load_marks_the_index_unfinished_until_it_ends():
         "indices.put_mapping",
         "bulk",
         "indices.refresh",
+        "count",  # after the refresh, so that every document is counted
         "indices.put_mapping",
     ]
     marks = [call["meta"] for call in fake.called("indices.put_mapping")]
     assert marks == [
         {"fingerprint": engine.fingerprint, "complete": False},
-        {"fingerprint": engine.fingerprint, "complete": True},
+        {"fingerprint": engine.fingerprint, "complete": True, "documents": 25 + 3},
     ]
 
 

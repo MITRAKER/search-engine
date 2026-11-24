@@ -131,8 +131,9 @@ class ElasticsearchEngine:
         this engine made it, with the same settings and fields (its
         fingerprint says so), and it still has one shard, the same k1 and b,
         and exactly the analysis settings and mappings this engine sends. And
-        the last load into it must have finished. Otherwise it raises
-        ValueError, and the index is left as it is.
+        it must be complete: the last load into it finished, and it holds as
+        many documents as it did then. Otherwise it raises ValueError, and the
+        index is left as it is.
         """
         if not isinstance(recreate, bool):
             raise TypeError("recreate must be True or False")
@@ -144,16 +145,21 @@ class ElasticsearchEngine:
             self.client.indices.delete(index=self.index)
         # Empty until a load finishes: if this run stops now, the next one
         # sees an unfinished index, and refuses it instead of searching it.
-        mappings = self.mappings | {"_meta": self._meta(complete=False)}
+        mappings = self.mappings | {"_meta": self._meta(None)}
         self.client.indices.create(index=self.index, settings=self.settings, mappings=mappings)
         return True
 
-    def _meta(self, *, complete: bool) -> dict[str, Any]:
-        """What the index records about itself, in its mapping's ``_meta``."""
-        return {"fingerprint": self.fingerprint, "complete": complete}
+    def _meta(self, documents: int | None) -> dict[str, Any]:
+        """What the index records about itself, in its mapping's ``_meta``: who
+        made it, and how many documents it held when a load last finished.
+        None: no load has finished since the index was made or a load began.
+        """
+        if documents is None:
+            return {"fingerprint": self.fingerprint, "complete": False}
+        return {"fingerprint": self.fingerprint, "complete": True, "documents": documents}
 
-    def _mark(self, *, complete: bool) -> None:
-        self.client.indices.put_mapping(index=self.index, meta=self._meta(complete=complete))
+    def _mark(self, documents: int | None) -> None:
+        self.client.indices.put_mapping(index=self.index, meta=self._meta(documents))
 
     def _only(self, body: Mapping[str, Any]) -> Mapping[str, Any]:
         """The entry of a per-index answer. The name may be an alias of several indices."""
@@ -202,11 +208,24 @@ class ElasticsearchEngine:
         return meta
 
     def _check_complete(self, meta: Mapping[str, Any]) -> None:
-        """Refuse an index whose last load did not finish: it may miss documents."""
-        if meta.get("complete") is not True:
+        """Refuse an index that may miss documents.
+
+        Its last load must have finished, and it must still hold as many
+        documents as it did then. A copy made with ``_reindex`` from our
+        mapping carries our ``_meta``, even when the copy stopped part-way.
+        """
+        documents = meta.get("documents")
+        counted = isinstance(documents, int) and not isinstance(documents, bool)
+        if meta.get("complete") is not True or not counted:
             raise ValueError(
                 f"index {self.index!r} was not filled completely (a load failed or was "
                 "stopped); recreate it"
+            )
+        count = self.count()
+        if count != documents:
+            raise ValueError(
+                f"index {self.index!r} holds {count} documents, not the {documents} its last "
+                "load left; recreate it"
             )
 
     def delete_index(self) -> None:
@@ -234,7 +253,8 @@ class ElasticsearchEngine:
         marks the index unfinished, and ``create_index`` will not reuse it
         until a load finishes. A document our own check refuses stops the
         load before its request is sent: if no request was sent yet, the
-        index is left as it was.
+        index is left as it was. A load that finishes records how many
+        documents the index then holds, which ``create_index`` checks.
         """
         if not self.client.indices.exists(index=self.index):
             raise ValueError(f"index {self.index!r} does not exist: create it first")
@@ -251,7 +271,7 @@ class ElasticsearchEngine:
         if operations:
             added += self._bulk(operations, first=added == 0)
         self.client.indices.refresh(index=self.index)
-        self._mark(complete=True)
+        self._mark(self.count())  # what create_index will expect it to hold
         return added
 
     def check_documents(self, docs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -280,7 +300,7 @@ class ElasticsearchEngine:
     def _bulk(self, operations: list[dict[str, Any]], *, first: bool) -> int:
         """Send one bulk request: the ``first`` of a load marks the index unfinished."""
         if first:  # from now on, a load that stops leaves the index half filled
-            self._mark(complete=False)
+            self._mark(None)
         response = self.client.bulk(operations=operations).body
         items = [item["create"] for item in response["items"]]
         failed = [item for item in items if "error" in item]

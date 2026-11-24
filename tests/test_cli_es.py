@@ -135,6 +135,7 @@ def test_an_unfinished_index_is_refused_until_it_is_recreated(capsys):
     fake.search_responses = [search_response(), {"suggest": {}}]
     assert main(["--engine", "es", "--reindex", "x"], es_client=client) == 0
     assert fake.mappings["_meta"]["complete"] is True
+    assert fake.mappings["_meta"]["documents"] == 25  # the sample data
 
 
 def test_ctrl_c_during_the_fill_deletes_the_half_built_index(monkeypatch):

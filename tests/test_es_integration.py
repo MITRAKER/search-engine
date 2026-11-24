@@ -351,6 +351,24 @@ def test_an_index_whose_load_stopped_is_refused_until_recreated(filled_index, mo
     assert reused.create_index() is False
 
 
+def test_a_partial_copy_is_refused_until_it_holds_every_document(filled_index, client):
+    """A copy made with _reindex from our mapping carries our _meta, even when
+    the copy stopped part-way."""
+    name = filled_index.index
+    copy = ElasticsearchEngine(client, index=f"{name}-copy")
+    mappings = client.indices.get_mapping(index=name).body[name]["mappings"]
+    client.indices.create(index=copy.index, settings=filled_index.settings, mappings=mappings)
+    try:
+        source, dest = {"index": name}, {"index": copy.index}
+        client.reindex(source=source, dest=dest, max_docs=5, refresh=True)
+        with pytest.raises(ValueError, match="holds 5 documents, not the 25 its last load left"):
+            copy.create_index()
+        client.reindex(source=source, dest=dest, refresh=True)  # the whole index, this time
+        assert copy.create_index() is False
+    finally:
+        copy.delete_index()
+
+
 def test_a_document_refused_before_anything_is_sent_leaves_the_index_as_it_was(filled_index):
     with pytest.raises(TypeError, match="must be a string"):
         filled_index.index_documents([{"id": "new", "body": "fine"}, {"id": "bad", "title": 42}])
