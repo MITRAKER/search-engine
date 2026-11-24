@@ -185,6 +185,34 @@ def test_huge_numbers_get_a_value_error_not_an_overflow_error(call, problem):
         call()
 
 
+TOO_LONG_TO_PRINT = 10**5000  # Python refuses to write out an int of over 4300 digits
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        pytest.param(lambda: bm25_idf(TOO_LONG_TO_PRINT, 1), "need 0 < df", id="bm25_idf"),
+        pytest.param(lambda: tfidf_idf(10, TOO_LONG_TO_PRINT), "need 0 < df", id="tfidf_idf"),
+        pytest.param(lambda: tfidf_tf(TOO_LONG_TO_PRINT), "tf must be", id="tfidf_tf"),
+        pytest.param(lambda: bm25_tf(1, TOO_LONG_TO_PRINT, 1), "invalid statistics", id="bm25_tf"),
+        pytest.param(
+            lambda: check_bm25_params(TOO_LONG_TO_PRINT, 0.75),
+            "need 0 <= k1",
+            id="check_bm25_params",
+        ),
+        pytest.param(
+            lambda: lucene_length(TOO_LONG_TO_PRINT), "length must be", id="lucene_length"
+        ),
+    ],
+)
+def test_ints_too_long_to_print_still_get_the_checks_own_message(call, message):
+    """The message shows such an int by its size: writing it out would raise
+    Python's own ValueError instead, which hides what was wrong."""
+    with pytest.raises(ValueError, match=message) as error:
+        call()
+    assert "an int of 16610 bits" in str(error.value)
+
+
 def test_counts_and_frequencies_stop_at_the_largest_java_int():
     assert bm25_idf(JAVA_INT_MAX, 1) > bm25_idf(JAVA_INT_MAX, JAVA_INT_MAX) > 0
     assert tfidf_idf(JAVA_INT_MAX, 1) == pytest.approx(math.log(JAVA_INT_MAX))

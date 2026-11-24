@@ -51,6 +51,18 @@ def _is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _shown(value: object) -> str:
+    """A value as an error message shows it.
+
+    Python refuses to write out an int of more than 4300 digits, and the
+    error it raises would hide the message of the check that failed. So an
+    int of more than 64 bits is shown by its size instead.
+    """
+    if isinstance(value, int) and value.bit_length() > 64:
+        return f"an int of {value.bit_length()} bits"
+    return repr(value)
+
+
 def _is_length(value: object, maximum: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= maximum
 
@@ -59,7 +71,7 @@ def _check_counts(n: float, df: float) -> None:
     if not (_is_number(n) and _is_number(df)):
         raise TypeError("N and df must be numbers")
     if not 0 < df <= n <= JAVA_INT_MAX:
-        raise ValueError(f"need 0 < df <= N <= {JAVA_INT_MAX}, got df={df}, N={n}")
+        raise ValueError(f"need 0 < df <= N <= {JAVA_INT_MAX}, got df={_shown(df)}, N={_shown(n)}")
 
 
 def bm25_idf(n: float, df: float) -> float:
@@ -79,7 +91,9 @@ def check_bm25_params(k1: float, b: float) -> None:
     if not (_is_number(k1) and _is_number(b)):
         raise TypeError("k1 and b must be numbers")
     if not (0 <= k1 <= MAX_K1 and 0 <= b <= 1):
-        raise ValueError(f"need 0 <= k1 <= {MAX_K1:g} and 0 <= b <= 1, got k1={k1}, b={b}")
+        raise ValueError(
+            f"need 0 <= k1 <= {MAX_K1:g} and 0 <= b <= 1, got k1={_shown(k1)}, b={_shown(b)}"
+        )
 
 
 def bm25_tf(
@@ -105,8 +119,8 @@ def bm25_tf(
         raise TypeError("tf, dl and avgdl must be numbers")
     if not (0 <= tf <= JAVA_INT_MAX and 0 <= dl <= JAVA_INT_MAX and 1 <= avgdl <= JAVA_LONG_MAX):
         raise ValueError(
-            f"invalid statistics tf={tf}, dl={dl}, avgdl={avgdl}: tf and dl must be"
-            f" from 0 to {JAVA_INT_MAX}, and avgdl from 1 to {JAVA_LONG_MAX}"
+            f"invalid statistics tf={_shown(tf)}, dl={_shown(dl)}, avgdl={_shown(avgdl)}:"
+            f" tf and dl must be from 0 to {JAVA_INT_MAX}, and avgdl from 1 to {JAVA_LONG_MAX}"
         )
     check_bm25_params(k1, b)
     return _bm25_tf(tf, dl, avgdl, k1, b)
@@ -167,7 +181,7 @@ def tfidf_tf(tf: float) -> float:
     if not _is_number(tf):
         raise TypeError("tf must be a number")
     if not 0 <= tf <= JAVA_INT_MAX:
-        raise ValueError(f"tf must be from 0 to {JAVA_INT_MAX}, got {tf}")
+        raise ValueError(f"tf must be from 0 to {JAVA_INT_MAX}, got {_shown(tf)}")
     return _tfidf_tf(tf)
 
 
@@ -182,7 +196,7 @@ def lucene_length(length: int) -> int:
     A length is a Java int in Lucene, so it may be at most ``JAVA_INT_MAX``.
     """
     if not _is_length(length, JAVA_INT_MAX):
-        raise ValueError(f"length must be an int from 0 to {JAVA_INT_MAX}, got {length!r}")
+        raise ValueError(f"length must be an int from 0 to {JAVA_INT_MAX}, got {_shown(length)}")
     return _lucene_length(length)
 
 
