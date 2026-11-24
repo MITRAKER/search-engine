@@ -8,7 +8,7 @@ from elastic_transport import ConnectionTimeout
 
 from searchengine.cli import main
 from searchengine.datasets import SAMPLE
-from tests.fake_es import fake_client, not_found, search_response
+from tests.fake_es import BAD_LINES, GOOD_LINE, fake_client, not_found, search_response
 
 HIT = {
     "_id": "1",
@@ -125,6 +125,21 @@ def test_reindex_checks_every_document_before_deleting_the_index(capsys, tmp_pat
     assert capsys.readouterr().err.startswith("searchengine: error: ")
     assert fake.called("indices.delete") == []
     assert fake.called("bulk") == []
+
+
+@pytest.mark.parametrize("bad", BAD_LINES)
+def test_reindex_refuses_what_elasticsearch_would_refuse_before_deleting_the_index(
+    capsys, tmp_path, bad
+):
+    client, fake = fake_client(existing=True)
+    data = tmp_path / "data.jsonl"
+    data.write_text(f"{GOOD_LINE}\n{bad}\n", encoding="utf-8")
+    argv = ["--engine", "es", "--index", "old", "-k", "1", "--reindex", "--data", str(data), "x"]
+    assert main(argv, es_client=client) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("searchengine: error: document 1: field ")
+    assert error.count("\n") == 1  # one line, no traceback
+    assert fake.calls == []  # the old index is untouched: not deleted, not marked
 
 
 def test_an_unfinished_index_is_refused_until_it_is_recreated(capsys):

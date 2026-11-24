@@ -21,12 +21,13 @@ import pytest
 from elasticsearch import Elasticsearch
 
 from searchengine import Hit, InvertedIndex, SearchOptions, analyze_tokens
+from searchengine.cli import main
 from searchengine.datasets import load_jsonl
 from searchengine.es_dsl import ANALYZER, flat_settings
 from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError, default_url
 from searchengine.index import MAX_RESULTS
 from searchengine.scoring import float32
-from tests.fake_es import engine_mappings, engine_settings
+from tests.fake_es import BAD_LINES, GOOD_LINE, engine_mappings, engine_settings
 
 pytestmark = pytest.mark.integration
 
@@ -349,6 +350,20 @@ def test_an_index_whose_load_stopped_is_refused_until_recreated(filled_index, mo
     again.index_documents([{"id": "1", "body": "loaded again"}])
     reused = ElasticsearchEngine(filled_index.client, index=filled_index.index)
     assert reused.create_index() is False
+
+
+@pytest.mark.parametrize("bad", BAD_LINES)
+def test_reindex_with_a_document_elasticsearch_refuses_keeps_the_old_index(
+    filled_index, client, tmp_path, capsys, bad
+):
+    data = tmp_path / "data.jsonl"
+    data.write_text(f"{GOOD_LINE}\n{bad}\n", encoding="utf-8")
+    name = filled_index.index
+    argv = ["--engine", "es", "--index", name, "-k", "1", "--reindex", "--data", str(data), "x"]
+    assert main(argv, es_client=client) == 1
+    assert capsys.readouterr().err.startswith("searchengine: error: document 1: field ")
+    assert filled_index.count() == 25  # the old index, with its documents
+    assert ElasticsearchEngine(client, index=name).create_index() is False  # still reused
 
 
 def test_a_partial_copy_is_refused_until_it_holds_every_document(filled_index, client):

@@ -123,7 +123,13 @@ def _run_elasticsearch(
     engine = es_engine.ElasticsearchEngine(client, index=index)
     try:
         # Check the query, and with --reindex every document, before the index
-        # is touched: a typo must not cost the index that is there.
+        # is touched: a typo must not cost the index that is there. The check
+        # covers what Elasticsearch would refuse, as far as we can know it
+        # beforehand (see check_documents). What only the server knows, such
+        # as a full disk, a read-only block, a timeout or a lower
+        # http.max_content_length, can still fail the load after the old index
+        # is deleted. A production system would load a new index, move an
+        # alias to it, and only then delete the old index.
         engine.search_body(args.query, k=args.k, options=options, category=args.category)
         documents = engine.check_documents(load_jsonl(args.data)) if args.reindex else None
         if engine.create_index(recreate=args.reindex):

@@ -1,20 +1,28 @@
 """ElasticsearchEngine against a fake client: what it sends, and how it reads the answers."""
 
+import json
+import re
+from typing import Any
+
 import pytest
 from elasticsearch import Elasticsearch, NotFoundError
 
 from searchengine import SearchOptions
+from searchengine.datasets import MAX_LINE_BYTES
 from searchengine.es_dsl import (
     ANALYZER,
+    MAX_CATEGORY_LENGTH,
     MAX_PREFIX_LENGTH,
     index_fingerprint,
     index_mappings,
     index_settings,
 )
 from searchengine.es_engine import (
+    BULK_CHUNK_BYTES,
     BULK_CHUNK_SIZE,
     MAX_ANALYZE_LENGTH,
     MAX_AUTOCOMPLETE,
+    MAX_DOCUMENT_BYTES,
     ElasticsearchEngine,
     IndexingError,
     default_url,
@@ -394,6 +402,89 @@ def test_check_documents_refuses_what_a_load_would_refuse(documents, error, mess
     with pytest.raises(error, match=message):
         engine.check_documents(documents)
     assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("", "x"),  # Elasticsearch: "field name cannot be an empty string"
+        ("  ", "x"),  # "cannot contain only whitespace"
+        ("\t", "x"),
+        ("_id", "x"),  # Elasticsearch's metadata fields
+        ("_routing", "x"),
+        ("_doc_count", "x"),
+        ("_mine", "x"),  # not one of them today, but the name space is Elasticsearch's
+        ("a..b", "x"),  # a dot is a path into an object: an empty segment
+        ("title.complete", "x"),  # collides with a mapped field
+        ("category.x", "x"),
+        ("notes.x", "x"),
+        ("category", "c" * (MAX_CATEGORY_LENGTH + 1)),
+        ("title", "bad \ud800 char"),  # a lone surrogate, as JSON can hold it
+        ("\udc00", "x"),
+    ],
+)
+def test_documents_are_refused_where_elasticsearch_would_refuse_them(field, value):
+    engine, fake = make_engine(existing=True)
+    doc = {"id": "7", "body": "fine", field: value}
+    names_them = re.escape(f"document 7: field {field!r}")
+    with pytest.raises(ValueError, match=names_them):
+        engine.check_documents([doc])
+    with pytest.raises(ValueError, match=names_them):
+        engine.index_documents([{"id": "6", "body": "fine"}, doc])
+    assert fake.called("bulk") == []
+    assert fake.called("indices.put_mapping") == []
+
+
+def test_names_and_categories_elasticsearch_takes_are_kept():
+    engine, _ = make_engine()
+    doc = {
+        "id": "1",
+        " title": "a",
+        "Title": "b",
+        "a_b-c": "c",
+        "category": "x" * MAX_CATEGORY_LENGTH,
+    }
+    assert engine.check_documents([doc]) == [doc]
+
+
+def test_a_document_may_be_at_most_max_document_bytes_as_json(monkeypatch):
+    monkeypatch.setattr("searchengine.es_engine.MAX_DOCUMENT_BYTES", 100)
+    engine, _ = make_engine()
+    # {"id": "1", "body": "..."} is 23 bytes around the text, and "é" is 2 bytes in UTF-8.
+    assert engine.check_documents([{"id": "1", "body": "x" * 77}])
+    assert engine.check_documents([{"id": "1", "body": "é" * 38 + "x"}])
+    with pytest.raises(ValueError, match="document 1 is 101 bytes as JSON, more than 100"):
+        engine.check_documents([{"id": "1", "body": "é" * 39}])
+
+
+def test_a_document_over_10_mib_is_refused():
+    engine, _ = make_engine()
+    with pytest.raises(ValueError, match=f"more than {MAX_DOCUMENT_BYTES}"):
+        engine.check_documents([{"id": "1", "body": "x" * MAX_DOCUMENT_BYTES}])
+
+
+def test_bulk_requests_stay_far_below_what_elasticsearch_accepts():
+    assert MAX_DOCUMENT_BYTES == BULK_CHUNK_BYTES == 10 * 2**20
+    assert MAX_LINE_BYTES < MAX_DOCUMENT_BYTES  # a line of load_jsonl stays under it
+    # A request is sent once its documents reach BULK_CHUNK_BYTES: with one more
+    # document, less than 20 MiB. Elasticsearch refuses requests over 100 MB.
+    assert BULK_CHUNK_BYTES + MAX_DOCUMENT_BYTES <= 20 * 2**20 < 100_000_000
+
+
+def test_each_document_is_encoded_once(monkeypatch):
+    # Encoding is the costly part of the check: its size is reused for the chunks.
+    engine, _ = make_engine(existing=True)
+    encoded: list[str] = []
+    dumps = json.dumps
+
+    def counting(value: object, **kwargs: Any) -> str:
+        if isinstance(value, dict) and "id" in value:
+            encoded.append(value["id"])
+        return dumps(value, **kwargs)
+
+    monkeypatch.setattr(json, "dumps", counting)
+    engine.index_documents(docs(3))
+    assert encoded == ["0", "1", "2"]
 
 
 def test_rejected_documents_raise_with_the_first_reason():

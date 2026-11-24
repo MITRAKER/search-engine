@@ -652,13 +652,14 @@ require every weight to be at least 1.
 ### 4.3 What a real product adds
 
 - **Bulk loading.** `index_documents` starts a new bulk request every 500
-  documents, or sooner, once a request holds 10 MB of documents. With at most
-  one more document (of up to 10 MB), a request stays far below the 100 MB
-  that Elasticsearch accepts. It uses the `create` action, so a duplicate id
-  is an error instead of a silent overwrite. The index must exist first;
-  otherwise Elasticsearch would create one by itself, with its default
-  analyzer. It must also be our own index, checked as in 4.2: a load never
-  fills an index made another way, and never marks one as ours.
+  documents, or sooner, once a request holds 10 MiB of documents. A document
+  may be 10 MiB at most, so a request holds less than 20 MiB of documents,
+  far below the 100 MB that Elasticsearch accepts. It uses the `create`
+  action, so a duplicate id is an error instead of a silent overwrite. The
+  index must exist first; otherwise Elasticsearch would create one by
+  itself, with its default analyzer. It must also be our own index, checked
+  as in 4.2: a load never fills an index made another way, and never marks
+  one as ours.
 - **A load that fails or stops.** A bulk load is not atomic: when one fails,
   Elasticsearch keeps the requests sent before, and every good document of
   the failing request, even those after the bad one (4.4 compares this with
@@ -672,8 +673,22 @@ require every weight to be at least 1.
   a copy: the `_reindex` API copies documents into an index made with our
   mapping, `_meta` included, and a copy that stopped part-way holds fewer.
   The command line also deletes a half-built index, on an error or on
-  Ctrl-C, and with `--reindex` it checks every document of the file
-  (`check_documents`) before it deletes the old index.
+  Ctrl-C.
+- **Rebuilding with `--reindex`.** The command line reads and checks the
+  whole data file (`check_documents`) before it deletes the old index. The
+  check refuses what Elasticsearch would refuse, as far as we can know it
+  beforehand: a field name that is blank, starts with `_` (Elasticsearch's
+  own fields, like `_id`) or holds a `.` (a path into an object, which can
+  clash with a mapped field like `title.complete`); a category of more than
+  256 characters (Lucene refuses a keyword over 32,766 bytes); text with a
+  lone surrogate, which JSON can hold but UTF-8 cannot encode; and a
+  document of more than 10 MiB as JSON. Some refusals only the server
+  knows: a full disk, a read-only index, a timeout, or a lower
+  `http.max_content_length`. Those can still fail a `--reindex` after the
+  old index is gone. A production system avoids that: it loads a new index,
+  moves an alias from the old index to the new one, and only then deletes
+  the old one. Searches go through the alias, so they never see a
+  half-built index.
 - **Facets.** A `terms` aggregation counts the matches per category. The
   category filter goes in `post_filter`, which runs *after* the counting, so
   the counts still show every category and the user can switch with one click.

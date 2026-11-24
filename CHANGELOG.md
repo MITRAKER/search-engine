@@ -17,14 +17,14 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     equal scores are sorted by document id in both.
   - Bulk loading with `create` actions, so a duplicate id is an error rather
     than an overwrite, in requests of at most 500 documents, cut short once
-    they hold 10 MB. An existing index is reused only if this engine made it
-    with the same settings and fields (a fingerprint stored in the index says
-    so), it still has one shard, the same k1 and b, and exactly the analysis
-    settings and mapping this engine makes, and its last load finished and
-    it still holds as many documents as that load left. It may be an alias
-    of one index. Documents are only loaded into an index that this engine
-    made and that is still as it made it, though its last load need not
-    have finished.
+    they hold 10 MiB; a document may be 10 MiB at most. An existing index is
+    reused only if this engine made it with the same settings and fields (a
+    fingerprint stored in the index says so), it still has one shard, the
+    same k1 and b, and exactly the analysis settings and mapping this engine
+    makes, and its last load finished and it still holds as many documents
+    as that load left. It may be an alias of one index. Documents are only
+    loaded into an index that this engine made and that is still as it made
+    it, though its last load need not have finished.
   - Facet counts per category with a `post_filter`, HTML-escaped highlighted
     snippets (also for fields over a million characters), title autocomplete
     (`search_as_you_type`, every typed word must match), "did you mean" (a
@@ -34,8 +34,12 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     be tested without a server.
 - `searchengine --engine es`, with `--index`, `--reindex` and `--category`.
   It checks the query, and with `--reindex` every document of the data file,
-  before it touches the index, and it deletes a half-built index on an error
-  or on Ctrl-C. Errors, timeouts included, are one-line messages.
+  before it touches the index: also for field names and categories that
+  Elasticsearch would refuse, text that UTF-8 cannot encode, and documents
+  over 10 MiB. An error only the server can find, such as a full disk or a
+  timeout, can still fail a `--reindex` after the old index is deleted. It
+  deletes a half-built index on an error or on Ctrl-C. Errors, timeouts
+  included, are one-line messages.
 - Integration tests that run both engines side by side on a real
   Elasticsearch (`make integration`), and a CI job that runs them against an
   Elasticsearch service container. The release workflow runs them too.

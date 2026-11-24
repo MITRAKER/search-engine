@@ -10,12 +10,30 @@ server, and test_es_integration.py checks that it still answers so.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Final, cast
 
 from elastic_transport import ApiResponseMeta, HttpHeaders, NodeConfig
 from elasticsearch import Elasticsearch, NotFoundError
 
 from searchengine.es_dsl import flat_settings, index_fingerprint, index_mappings, index_settings
+
+# Data files that --reindex must refuse before it deletes the index: a good
+# document, then one that Elasticsearch 9.5.5 refuses (a metadata field, a
+# keyword over Lucene's 32,766-byte limit, an empty name, an empty path
+# segment, a path that collides with a mapped field), or one with a lone
+# surrogate, which our own JSON encoding refuses.
+GOOD_LINE: Final = '{"id": "g1", "title": "fine title", "body": "fine body"}'
+BAD_LINES: Final = (
+    '{"id": "1", "title": "bad \\ud800 char", "body": "index"}',
+    '{"id": "1", "title": "t", "body": "index", "_id": "zzz"}',
+    '{"id": "1", "title": "t", "body": "index", "_routing": "r"}',
+    '{"id": "1", "title": "t", "body": "index", "_doc_count": "many"}',
+    '{"id": "1", "title": "t", "body": "index", "category": "' + "c" * 40_000 + '"}',
+    '{"id": "1", "title": "t", "body": "index", "": "x"}',
+    '{"id": "1", "title": "t", "body": "index", "a..b": "x"}',
+    '{"id": "1", "title": "t", "body": "index", "title.complete": "x"}',
+    '{"id": "1", "title": "t", "body": "index", "category.x": "x"}',
+)
 
 
 def engine_settings() -> dict[str, Any]:

@@ -25,6 +25,8 @@ from elasticsearch import Elasticsearch, NotFoundError
 from .analyzer import tokenize
 from .es_dsl import (
     ANALYZER,
+    FACET_FIELD,
+    MAX_CATEGORY_LENGTH,
     SPELLING_FIELD,
     apply_suggestions,
     autocomplete_query,
@@ -51,11 +53,18 @@ from .scoring import DEFAULT_B, DEFAULT_K1
 DEFAULT_INDEX: Final = "searchengine"
 MAX_AUTOCOMPLETE: Final = 20
 MAX_ANALYZE_LENGTH: Final = 10_000  # characters; Elasticsearch stops _analyze at 10,000 tokens
+# The largest document, as JSON in UTF-8. A line of load_jsonl may be 10 MB
+# (datasets.MAX_LINE_BYTES), a little less.
+MAX_DOCUMENT_BYTES: Final = 10 * 2**20
 BULK_CHUNK_SIZE: Final = 500  # documents per bulk request
-# Bytes of documents per bulk request. Elasticsearch refuses a request over
-# http.max_content_length (100 MB), and a document may be 10 MB.
+# A bulk request is sent once its documents reach this many bytes. With one
+# more document of at most MAX_DOCUMENT_BYTES, it holds less than 20 MiB of
+# documents: far below http.max_content_length (100 MB), over which
+# Elasticsearch refuses a request.
 BULK_CHUNK_BYTES: Final = 10 * 2**20
 _INDEX_NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
+# A lone surrogate: JSON can hold one ("\ud800"), but UTF-8 cannot encode it.
+_LONE_SURROGATE: Final = re.compile(r"[\ud800-\udfff]")
 # The live settings that must be ours, as flat_settings() writes them, except
 # k1 and b, which are compared as numbers.
 _COMPARED_SETTINGS: Final = ("index.analysis.", "index.similarity.")
@@ -69,6 +78,21 @@ def default_url() -> str:
 
 class IndexingError(RuntimeError):
     """Elasticsearch rejected documents in a bulk request."""
+
+
+def _json_size(source: Mapping[str, str]) -> int:
+    """The size of a document as it is sent: JSON, in UTF-8.
+
+    Text that UTF-8 cannot encode (a lone surrogate) is refused here.
+    """
+    try:
+        return len(json.dumps(source, ensure_ascii=False).encode("utf-8"))
+    except UnicodeEncodeError:
+        name = next((k for k, v in source.items() if _LONE_SURROGATE.search(k + v)), "")
+        raise ValueError(
+            f"document {source['id']}: field {name!r} holds a lone surrogate, "
+            "which UTF-8 cannot encode"
+        ) from None
 
 
 def _compared(settings: Mapping[str, Any]) -> dict[str, Any]:
@@ -240,11 +264,14 @@ class ElasticsearchEngine:
         engine makes, as ``create_index`` checks before it reuses one, though
         its last load need not have finished: otherwise the load would fill
         an index that scores differently, and mark it as ours. Nothing is
-        sent to an index that fails this check. Each document is checked like
-        ``InvertedIndex.add``. A bulk request holds an action line and a source
-        line per document. A new request starts every BULK_CHUNK_SIZE
-        documents, or sooner, once one holds BULK_CHUNK_BYTES of documents. We
-        use the ``create`` action, not ``index``, so a duplicate id is an error
+        sent to an index that fails this check. Each document is checked as
+        ``check_documents`` says, before its request is sent. A bulk request
+        holds an action line and a source line per document. A new request
+        starts every BULK_CHUNK_SIZE documents, or sooner, once one holds
+        BULK_CHUNK_BYTES of documents. A document may be MAX_DOCUMENT_BYTES at
+        most, so a request holds less than 20 MiB of documents, far below the
+        100 MB Elasticsearch accepts (http.max_content_length). We use the
+        ``create`` action, not ``index``, so a duplicate id is an error
         instead of a silent overwrite.
 
         A load is not atomic. When one fails, Elasticsearch keeps the requests
@@ -262,9 +289,9 @@ class ElasticsearchEngine:
         added, size = 0, 0
         operations: list[dict[str, Any]] = []
         for doc in docs:
-            source = self._source(doc)
+            source, length = self._source(doc)
             operations += [{"create": {"_index": self.index, "_id": source["id"]}}, source]
-            size += len(json.dumps(source, ensure_ascii=False).encode("utf-8"))
+            size += length
             if len(operations) == 2 * BULK_CHUNK_SIZE or size >= BULK_CHUNK_BYTES:
                 added += self._bulk(operations, first=added == 0)
                 operations, size = [], 0
@@ -278,24 +305,55 @@ class ElasticsearchEngine:
         """Check documents as ``index_documents`` would, and that no id repeats.
 
         Nothing is sent. Returns the documents as they would be indexed, so a
-        caller can check a whole file before it deletes an index.
+        caller can check a whole file before it deletes an index. Each one is
+        checked like ``InvertedIndex.add``, and for what Elasticsearch would
+        refuse. A ValueError names the document and the field of:
+
+        * a field name that is blank, starts with "_" (Elasticsearch's own
+          fields, like _id) or holds a "." (a path into an object, which can
+          clash with a mapped field, as "title.complete" does);
+        * a category longer than MAX_CATEGORY_LENGTH characters, the longest
+          the category filter takes (Lucene refuses a keyword of more than
+          32,766 bytes);
+        * text that UTF-8 cannot encode: a lone surrogate, which JSON can hold.
+
+        It also refuses a document of more than MAX_DOCUMENT_BYTES as JSON.
+        What only the server knows can still fail a load: a full disk, a
+        read-only index, a timeout, or a lower http.max_content_length.
         """
         checked: list[dict[str, Any]] = []
         ids: set[str] = set()
         for doc in docs:
-            source = self._source(doc)
+            source, _ = self._source(doc)
             if source["id"] in ids:
                 raise ValueError(f"duplicate document id: {source['id']}")
             ids.add(source["id"])
             checked.append(source)
         return checked
 
-    def _source(self, doc: Mapping[str, Any]) -> dict[str, Any]:
-        """A document as it is sent, checked like ``InvertedIndex.add``."""
+    def _source(self, doc: Mapping[str, Any]) -> tuple[dict[str, Any], int]:
+        """A document as it is sent, and its size, checked as ``check_documents`` says."""
         source = normalize_document(doc)  # keeps "id": the index sorts ties by it
+        doc_id = source["id"]
         if SPELLING_FIELD in source:
-            raise ValueError(f"document {source['id']}: field {SPELLING_FIELD!r} is reserved")
-        return source
+            raise ValueError(f"document {doc_id}: field {SPELLING_FIELD!r} is reserved")
+        for name in source:
+            if not name.strip() or name.startswith("_") or "." in name:
+                raise ValueError(
+                    f"document {doc_id}: field {name!r}: Elasticsearch needs a name that is "
+                    "not blank, does not start with '_' and holds no '.'"
+                )
+        if len(source.get(FACET_FIELD, "")) > MAX_CATEGORY_LENGTH:
+            raise ValueError(
+                f"document {doc_id}: field {FACET_FIELD!r} is longer than "
+                f"{MAX_CATEGORY_LENGTH} characters"
+            )
+        size = _json_size(source)  # the encoding is the costly part: done once
+        if size > MAX_DOCUMENT_BYTES:
+            raise ValueError(
+                f"document {doc_id} is {size} bytes as JSON, more than {MAX_DOCUMENT_BYTES}"
+            )
+        return source, size
 
     def _bulk(self, operations: list[dict[str, Any]], *, first: bool) -> int:
         """Send one bulk request: the ``first`` of a load marks the index unfinished."""
