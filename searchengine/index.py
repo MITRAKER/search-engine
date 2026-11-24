@@ -616,15 +616,21 @@ class InvertedIndex:
     ) -> list[float]:
         """Lucene's ``scoring._lucene_norm_inverse`` for each document.
 
-        Like Lucene, we compute it once for each stored length.
+        It only depends on the lengths of the searched fields, so it is
+        computed once for each combination of them: most documents only
+        need a dictionary lookup.
         """
-        known: dict[int, float] = {}
+        fields = sorted(weights)
+        known: dict[tuple[int, ...], float] = {}
         inverses = []
         for doc_id in docs:
-            stored = _lucene_weighted_length(self.field_lengths[doc_id], weights)
-            if stored not in known:
-                known[stored] = _lucene_norm_inverse(stored, avgdl, options.k1, options.b)
-            inverses.append(known[stored])
+            lengths = self.field_lengths[doc_id]
+            key = tuple([lengths[field] for field in fields])
+            inverse = known.get(key)
+            if inverse is None:
+                stored = _lucene_weighted_length(lengths, weights)
+                inverse = known[key] = _lucene_norm_inverse(stored, avgdl, options.k1, options.b)
+            inverses.append(inverse)
         return inverses
 
     def _tf_part(
