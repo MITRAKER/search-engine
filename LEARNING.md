@@ -244,15 +244,31 @@ after each field, because Lucene adds it into a whole number. Each detail
 moves the scores of long documents by up to a few percent. If you prefer the
 textbook formula with exact lengths, use `SearchOptions(lucene_norms=False)`.
 
+**Scores are computed in 32-bit floats.** Lucene keeps scores in 32-bit floats
+(about 7 significant digits) and rounds after every addition, multiplication
+and division. For BM25, our engine does the same (the `_lucene_*` functions in
+`scoring.py`): the idf, the weight (1 + k1) * idf, the average length,
+1 / (k1 * (1 - b + b * dl / avgdl)), the weighted frequency, and then
+weight - weight / (1 + freq * that), each rounded to 32 bits. The last one is
+BM25's tf part, rewritten so that rounding can never make a score drop when tf
+grows, or rise when the document gets longer. Where does 1 + k1 come from?
+Elasticsearch's BM25 keeps an older form of the formula, with (k1 + 1) on top,
+by passing 1 + k1 to Lucene as a boost: its `_explain` output shows "boost
+2.2". One 32-bit step done in a 64-bit Python float, then rounded to 32 bits,
+gives exactly Java's 32-bit answer, because a 64-bit float has more than twice
+the digits; `array("f")` rounds a whole list at once. Rounded only at the end,
+a third of our scores were one 32-bit step away from Elasticsearch's, and
+documents with nearly equal scores could swap places. (TF-IDF, and BM25 with
+`lucene_norms=False`, do not try to match Lucene: they are computed in 64-bit
+floats and rounded to 32 bits at the end.)
+
 **Tested against Elasticsearch's own scores.** `tests/test_es_parity.py`
 replays 36 queries on 42 documents (from empty to 1,200 words long, five
 field weightings, AND mode and phrases) and compares every score with the one
-Elasticsearch 9.5.5 gave, recorded by `scripts/make_parity_golden.py`. They
-agree to better than 2 parts in 10 million, about all the precision Lucene's
-32-bit floats have. (For a document many times longer than average, Lucene's
-own 32-bit arithmetic loses a few more digits: about 1 part in a million at
-20 times the average length.) A second test proves the check can fail: with
-exact lengths, scores move by up to 7%, and the comparison catches it.
+Elasticsearch 9.5.5 gave, recorded by `scripts/make_parity_golden.py`. All
+940 scores are equal, bit for bit, and come in the same order. A second test
+proves the check can fail: with exact lengths, scores move by up to 7%, and
+the comparison catches it.
 
 ### 2.5 Query features
 
@@ -280,7 +296,8 @@ exact lengths, scores move by up to 7%, and the comparison catches it.
   depend on the order documents were added.
 - **"Did you mean"** (`suggest`): the same correction, shown instead of applied.
 - **`explain(query, doc_id)`**: lists each clause's idf, tf and contribution.
-  The parts always add up to the score (there is a test for that too).
+  Added up and rounded to a 32-bit float, the parts give exactly the score
+  (there is a test for that too).
 
 ### 2.6 How a search runs
 
@@ -291,9 +308,9 @@ query --parse--> terms --postings--> candidate docs --BM25F--> scores --heap--> 
 We score **term at a time**: for each query term, walk its posting list and
 add its contribution to a running total per document. Then
 `heapq.nsmallest(k, ...)` picks the best k in O(n log k) without sorting
-everything. Scores are rounded to 32-bit floats first, as Lucene's are
-(section 4.3 says why), and ties are broken by document id, so results are
-reproducible.
+everything. Each score is a 32-bit float, computed the way Lucene computes it
+(2.4 says how, 4.3 why ties need it), and ties are broken by document id, so
+results are reproducible.
 
 ### Try it
 
@@ -325,6 +342,11 @@ searchengine --data missing.jsonl "ranking"   # one-line error, exit status 1
   room for choices: how df and N are counted across fields, how document
   lengths are stored (Lucene rounds them into one byte), and the precision of
   the arithmetic (Lucene uses 32-bit floats).
+- *Why does Lucene write BM25's tf part as 1 - 1 / (1 + freq / norm)?* In
+  32-bit floats, every step of that form keeps the order of its input, so
+  after rounding a score still never drops when tf grows. Lucene relies on
+  that to skip documents that cannot reach the top k. The textbook
+  freq / (freq + norm) rounds twice and does not promise it.
 
 ### Exercises
 
@@ -342,6 +364,10 @@ searchengine --data missing.jsonl "ranking"   # one-line error, exit status 1
 6. Change `lucene_length` to return `length` unchanged and run
    `pytest tests/test_es_parity.py`. Which documents fail? Why are they all
    longer than 40 words?
+7. In `scoring._lucene_bm25`, compute the textbook form
+   weight * freq / (freq + 1 / normInverse) instead, still rounding every
+   step, and run `pytest tests/test_es_parity.py`. How many of the 940 scores
+   change, and by how much?
 
 ---
 
@@ -652,13 +678,15 @@ require every weight to be at least 1.
 - **Ties.** Lucene returns equal scores in index order, our engine by
   document id. The id is also indexed as a `keyword`, and the search sorts by
   score and then by id, so both engines keep the same documents when `k`
-  cuts through a tie. That needs equal scores to *be* equal: Lucene's scores
-  are 32-bit floats, while our engine adds up 64-bit ones, whose last bits
-  depend on the order of the additions. Two scores that are equal in exact
-  arithmetic could differ there and not tie. So our engine rounds its scores
-  to 32-bit floats, like Lucene's, before it ranks them. (Rounded from slightly
-  different sums, two scores could in rare cases still land on neighbouring
-  32-bit floats.)
+  cuts through a tie. That needs equal scores to *be* equal in both engines,
+  to the last bit. Computed in 64-bit floats and rounded to 32 bits at the
+  end, a third of our scores were one 32-bit step away from Elasticsearch's,
+  and among thousands of nearly equal scores some documents swapped places.
+  So our engine computes in Lucene's own 32-bit steps (2.4): its scores are
+  Elasticsearch's, and so are its ties. A live test checks this on 1,500
+  random documents built to be full of near ties. One gap is left: with three
+  or more fields, Lucene adds the fields' weighted frequencies in an order set
+  by its own heap, so a score can rarely differ in its last bit.
 
 ### 4.4 Where the two engines differ, on purpose
 
@@ -673,11 +701,12 @@ require every weight to be at least 1.
 | "Did you mean" between two equally close words | the one that occurs more often | the one in more documents |
 | A failed load | `add_many` keeps the documents before the bad one, and none after it | the failing bulk request still indexes its good documents, even after the bad one; a document our own check refuses stops the load before its request is sent. The index is marked unfinished and not reused |
 
-Everything else gives the same results with the same scores, to about 7
-significant digits: words in OR and AND mode, any field weights, and phrases
-on one field with weight 1. Typos are a good example of a design choice
-rather than a right answer: correcting first is what web search engines do
-("Showing results for..."); expanding is what Lucene's `FuzzyQuery` does.
+Everything else gives the same results with the same scores, bit for bit:
+words in OR and AND mode, any field weights, and phrases on one field with
+weight 1 (with three or more fields, rarely one bit off: see Ties in 4.3).
+Typos are a good example of a design choice rather than a right answer:
+correcting first is what web search engines do ("Showing results for...");
+expanding is what Lucene's `FuzzyQuery` does.
 
 ### 4.5 Testing code that talks to a server
 
@@ -694,7 +723,9 @@ does the input and output (`es_engine.py`). Each layer gets its own tests:
    chunking, reading responses, error messages.
 3. **The real thing** (`tests/test_es_integration.py`, marked `integration`):
    the 25 sample documents go into both engines, and 40 word queries (OR and
-   AND, four weightings) must return the same documents with the same scores.
+   AND, four weightings) must return the same documents in the same order,
+   with the same 32-bit scores. So must 40 queries on 1,500 random documents
+   built to be full of near ties.
    Without a server these tests are skipped; in CI, `REQUIRE_ES=1` turns a
    missing server into a failure, so they can never be skipped silently.
 

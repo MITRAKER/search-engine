@@ -14,11 +14,12 @@ A search engine built twice: once from first principles in pure Python
 Elasticsearch. Then the two are benchmarked against each other on a real
 information-retrieval dataset.
 
-**Highlight:** the from-scratch engine reproduces Elasticsearch 9.5's BM25
-scores, typically to 7 significant digits: word queries over several weighted
-fields (BM25F, Elasticsearch's `combined_fields`) and phrases on one field.
-It even stores document lengths in one byte, the way Lucene does. A
-golden-file test checks this on every run. Its tokenizer gives
+**Highlight:** the from-scratch engine reproduces Elasticsearch's BM25
+scores bit for bit: word queries over several weighted fields (BM25F,
+Elasticsearch's `combined_fields`) and phrases on one field. Like Lucene, it
+stores document lengths in one byte and computes in 32-bit floats, step by
+step, so even near ties sort the same way. A golden-file test checks this on
+every run. Its tokenizer gives
 Elasticsearch's terms down to Unicode casing, combining marks and letters
 beyond U+FFFF, and its Porter stemmer matches Elasticsearch's on all 36,007
 words tested.

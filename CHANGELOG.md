@@ -40,10 +40,16 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Scores are rounded to 32-bit floats, as Lucene's are, before they are
-  ranked. Two scores that are equal in exact arithmetic now always tie, and
-  are sorted by document id, as in Elasticsearch; before, the last bits of a
-  64-bit sum could put either first.
+- BM25 scores (with `lucene_norms`, the default) are computed the way Lucene
+  computes them: in 32-bit floats, rounded after every step. They now equal
+  Elasticsearch's bit for bit, so documents that Elasticsearch scores equally
+  tie in our engine too, and both engines sort them by document id. Before,
+  64-bit scores rounded once ended one 32-bit step away from Elasticsearch's
+  for about a third of the hits, and near ties could sort differently. TF-IDF
+  and `lucene_norms=False` are computed in 64-bit floats and rounded to 32
+  bits at the end. `explain()` reports the same 32-bit parts.
+- `k1` may be at most 1e30 (`scoring.MAX_K1`): a larger one could overflow a
+  32-bit score into NaN.
 - `docker-compose.yml` pins Elasticsearch by digest. CI uses the same image,
   and a test fails if the two differ.
 - `scripts/make_parity_golden.py` builds its index and queries with
