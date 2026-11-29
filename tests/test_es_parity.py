@@ -2,10 +2,11 @@
 
 tests/data/es_parity.json holds 42 documents with short, long and empty
 fields, 36 queries (single words, several words, AND mode, phrases, five
-field weightings) and the scores Elasticsearch 9.5.5 gave them. It also holds
+field weightings) and the scores Elasticsearch gave them. It also holds
 the terms Elasticsearch's copy of our analyzer made from 19 tricky texts.
 scripts/make_parity_golden.py recorded it from a real Elasticsearch, so these
-tests need no server.
+tests need no server. The file names the version that recorded it, and
+tests/test_repo_config.py checks that it is the one in docker-compose.yml.
 
 Long fields are the hard part: Lucene stores each length in one byte, so a
 document of 41 or more terms only scores the same when we round its length
@@ -50,8 +51,6 @@ def our_hits(index: InvertedIndex, case: dict[str, Any], *, lucene_norms: bool =
 
 
 def test_golden_file_covers_long_fields_and_every_kind_of_query():
-    # Which Elasticsearch recorded it: test_repo_config.py checks it against
-    # docker-compose.yml, so a new version is changed in one place.
     longest = max(len(doc["body"].split()) for doc in GOLDEN["corpus"])
     assert longest > 1000  # far beyond the 40 terms Lucene stores exactly
     assert {case["mode"] for case in CASES} == {"or", "and"}

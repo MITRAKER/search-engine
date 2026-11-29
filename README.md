@@ -19,10 +19,9 @@ scores bit for bit: word queries over several weighted fields (BM25F,
 Elasticsearch's `combined_fields`) and phrases on one field. Like Lucene, it
 stores document lengths in one byte and computes in 32-bit floats, step by
 step, so even near ties sort the same way. A golden-file test checks this on
-every run. Its tokenizer gives
-Elasticsearch's terms down to Unicode casing, combining marks and letters
-beyond U+FFFF, and its Porter stemmer matches Elasticsearch's on all 36,007
-words tested.
+every run. Its tokenizer gives Elasticsearch's terms down to Unicode casing,
+combining marks and letters beyond U+FFFF, and its Porter stemmer matches
+Elasticsearch's on all 36,007 words tested.
 
 > 📘 **Learning as you go?** [LEARNING.md](LEARNING.md) explains every step:
 > what was built, why, the concepts and math behind it, interview questions

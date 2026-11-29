@@ -265,10 +265,10 @@ floats and rounded to 32 bits at the end.)
 **Tested against Elasticsearch's own scores.** `tests/test_es_parity.py`
 replays 36 queries on 42 documents (from empty to 1,200 words long, five
 field weightings, AND mode and phrases) and compares every score with the one
-Elasticsearch 9.5.5 gave, recorded by `scripts/make_parity_golden.py`. All
-940 scores are equal, bit for bit, and come in the same order. A second test
-proves the check can fail: with exact lengths, scores move by up to 7%, and
-the comparison catches it.
+Elasticsearch gave, recorded by `scripts/make_parity_golden.py` (the file
+names the version). All 940 scores are equal, bit for bit, and come in the
+same order. A second test proves the check can fail: with exact lengths,
+scores move by up to 7%, and the comparison catches it.
 
 ### 2.5 Query features
 
@@ -739,7 +739,7 @@ require every weight to be at least 1.
 | Typos of two swapped letters ("rnak") | two edits | one edit (a transposition), so short words get more fixes |
 | Fuzzy phrases | yes | not offered: phrase queries have no fuzziness, and intervals or span queries, which do, score differently |
 | "Did you mean" with a wrong first letter and one more typo ("xlastisearch") | corrects it | no suggestion: Lucene's spell checker keeps the first letter when it looks two edits away |
-| "Did you mean" between two equally close words | the one that occurs more often | the one in more documents |
+| "Did you mean" between two words the same number of edits away | the one that occurs more often | the one with the higher score, 1 - edits / (length of the shorter word): for "balt", "bolt" (0.75) beats "bat" (0.67) even when "bat" is in more documents; between equal scores, the one in more documents |
 | A failed load | `add_many` keeps the documents before the bad one, and none after it | the failing bulk request still indexes its good documents, even after the bad one; a document our own check refuses stops the load before its request is sent. Once a request has gone out, the index is marked unfinished and not reused |
 
 Everything else gives the same results with the same scores, bit for bit:

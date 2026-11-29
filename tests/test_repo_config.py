@@ -9,11 +9,33 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 
 
+# "Elasticsearch X.Y.Z" in a doc, a docstring or a comment says which version
+# something was written for. The changelog is history, and the golden files
+# in tests/data name the version that recorded them, so neither is searched.
+VERSION_MENTION = re.compile(r"Elasticsearch (\d+\.\d+\.\d+)")
+
+
 def compose_image() -> str:
     compose = (ROOT / "docker-compose.yml").read_text("utf-8")
     match = re.search(r"^\s+image: (elasticsearch:(\S+)@sha256:[0-9a-f]{64})$", compose, re.M)
     assert match, "docker-compose.yml must pin Elasticsearch by version and digest"
     return match.group(1)
+
+
+def compose_version() -> str:
+    return compose_image().split(":")[1].split("@")[0]
+
+
+def version_mentions() -> list[tuple[str, str]]:
+    files = [ROOT / name for name in ("README.md", "LEARNING.md", "CONTRIBUTING.md")]
+    files += sorted((ROOT / "docs").glob("*.md"))
+    for folder in ("searchengine", "scripts", "tests"):
+        files += sorted((ROOT / folder).glob("*.py"))
+    return [
+        (str(path.relative_to(ROOT)), version)
+        for path in files
+        for version in VERSION_MENTION.findall(path.read_text("utf-8"))
+    ]
 
 
 @pytest.mark.parametrize("workflow", ["ci.yml", "release.yml"])
@@ -31,5 +53,11 @@ def test_the_release_runs_the_integration_tests_too():
 
 def test_the_golden_file_was_recorded_with_that_elasticsearch():
     golden = json.loads((ROOT / "tests" / "data" / "es_parity.json").read_text("utf-8"))
-    version = compose_image().split(":")[1].split("@")[0]
-    assert golden["elasticsearch"] == version
+    assert golden["elasticsearch"] == compose_version()
+
+
+def test_every_mention_of_the_version_is_the_one_in_docker_compose():
+    """A move to a new version must not leave docs that name the old one."""
+    mentions = version_mentions()
+    assert ("README.md", compose_version()) in mentions  # the pattern still finds it
+    assert [mention for mention in mentions if mention[1] != compose_version()] == []
