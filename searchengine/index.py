@@ -47,9 +47,9 @@ from .scoring import (
     _lucene_bm25,
     _lucene_freqs,
     _lucene_idf,
-    _lucene_norm_inverse,
+    _lucene_norm_inverses,
     _lucene_weight,
-    _lucene_weighted_length,
+    _lucene_weighted_lengths,
     bm25_idf,
     check_bm25_params,
     lucene_weighted_total,
@@ -580,10 +580,11 @@ class InvertedIndex:
             return {}
         allowed = self._allowed(clauses, options.mode)
         scores: dict[str, float] = {}
+        inverses: dict[str, float] = {}  # Lucene's norm of each document, for every clause
         for clause in clauses:
             docs = [doc_id for doc_id in clause.tfs if allowed is None or doc_id in allowed]
             if docs:
-                _, parts = self._clause_scores(clause, docs, stats, weights, options)
+                _, parts = self._clause_scores(clause, docs, stats, weights, options, inverses)
                 for doc_id, part in zip(docs, parts, strict=True):
                     scores[doc_id] = scores.get(doc_id, 0.0) + part
         return scores
@@ -595,16 +596,18 @@ class InvertedIndex:
         stats: tuple[int, float],
         weights: Mapping[str, float],
         options: SearchOptions,
+        known: dict[str, float],
     ) -> tuple[float, list[float]]:
         """The clause's idf, and its score in each of ``docs``.
 
         ``stats`` holds N and avgdl. Following Lucene, every step is a 32-bit
         float (see ``scoring._lucene_bm25``); otherwise a 64-bit float.
+        ``known`` holds the norms of the query's documents worked out so far.
         """
         n, avgdl = stats
         if _follows_lucene(options):
             idf = _lucene_idf(n, clause.dfs)
-            inverses = self._norm_inverses(docs, weights, _float32(avgdl), options)
+            inverses = self._norm_inverses(docs, weights, _float32(avgdl), options, known)
             freqs = [clause.tfs[doc_id] for doc_id in docs]
             return idf, _lucene_bm25(_lucene_weight(idf, options.k1), freqs, inverses)
         idf = self._clause_idf(clause, n, options.ranker)
@@ -612,26 +615,28 @@ class InvertedIndex:
         return idf, [idf * self._tf_part(doc_id, tf, weights, avgdl, options) for doc_id, tf in tfs]
 
     def _norm_inverses(
-        self, docs: list[str], weights: Mapping[str, float], avgdl: float, options: SearchOptions
+        self,
+        docs: list[str],
+        weights: Mapping[str, float],
+        avgdl: float,
+        options: SearchOptions,
+        known: dict[str, float],
     ) -> list[float]:
-        """Lucene's ``scoring._lucene_norm_inverse`` for each document.
+        """Lucene's norm inverse (``scoring._lucene_norm_inverses``) of each document.
 
-        It only depends on the lengths of the searched fields, so it is
-        computed once for each combination of them: most documents only
-        need a dictionary lookup.
+        A document matched by several clauses needs it once: ``known``
+        keeps each one for the rest of the query. The missing ones are
+        computed together, a 32-bit step at a time for all of them.
         """
-        fields = sorted(weights)
-        known: dict[tuple[int, ...], float] = {}
-        inverses = []
-        for doc_id in docs:
-            lengths = self.field_lengths[doc_id]
-            key = tuple([lengths[field] for field in fields])
-            inverse = known.get(key)
-            if inverse is None:
-                stored = _lucene_weighted_length(lengths, weights)
-                inverse = known[key] = _lucene_norm_inverse(stored, avgdl, options.k1, options.b)
-            inverses.append(inverse)
-        return inverses
+        missing = [doc_id for doc_id in docs if doc_id not in known]
+        if missing:
+            fields = sorted(weights)
+            lengths = [self.field_lengths[doc_id] for doc_id in missing]
+            columns = [[of_doc[field] for of_doc in lengths] for field in fields]
+            stored = _lucene_weighted_lengths(columns, [weights[field] for field in fields])
+            computed = _lucene_norm_inverses(stored, avgdl, options.k1, options.b)
+            known.update(zip(missing, computed, strict=True))
+        return [known[doc_id] for doc_id in docs]
 
     def _tf_part(
         self,
@@ -716,10 +721,11 @@ class InvertedIndex:
         if stats[0] == 0 or (allowed is not None and doc_id not in allowed):
             return []
         breakdown: list[ClauseScore] = []
+        known: dict[str, float] = {}
         for clause in clauses:
             tf = clause.tfs.get(doc_id, 0.0)
             if tf > 0:
-                idf, scores = self._clause_scores(clause, [doc_id], stats, weights, options)
+                idf, scores = self._clause_scores(clause, [doc_id], stats, weights, options, known)
                 breakdown.append(ClauseScore(clause.terms, idf, tf, scores[0]))
         return breakdown
 

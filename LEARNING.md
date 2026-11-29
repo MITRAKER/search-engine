@@ -256,11 +256,13 @@ Elasticsearch's BM25 keeps an older form of the formula, with (k1 + 1) on top,
 by passing 1 + k1 to Lucene as a boost: its `_explain` output shows "boost
 2.2". One 32-bit step done in a 64-bit Python float, then rounded to 32 bits,
 gives exactly Java's 32-bit answer, because a 64-bit float has more than twice
-the digits; `array("f")` rounds a whole list at once. Rounded only at the end,
-a third of our scores were one 32-bit step away from Elasticsearch's, and
-documents with nearly equal scores could swap places. (TF-IDF, and BM25 with
-`lucene_norms=False`, do not try to match Lucene: they are computed in 64-bit
-floats and rounded to 32 bits at the end.)
+the digits. `array("f")` rounds a whole list at once, so each step runs over
+all the matching documents together, and a document's length part is worked
+out once per query, however many of the query's words it holds. Rounded only
+at the end, a third of our scores were one 32-bit step away from
+Elasticsearch's, and documents with nearly equal scores could swap places.
+(TF-IDF, and BM25 with `lucene_norms=False`, do not try to match Lucene: they
+are computed in 64-bit floats and rounded to 32 bits at the end.)
 
 **Tested against Elasticsearch's own scores.** `tests/test_es_parity.py`
 replays 36 queries on 42 documents (from empty to 1,200 words long, five

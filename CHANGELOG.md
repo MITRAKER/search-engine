@@ -56,6 +56,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for about a third of the hits, and near ties could sort differently. TF-IDF
   and `lucene_norms=False` are computed in 64-bit floats and rounded to 32
   bits at the end. `explain()` reports the same 32-bit parts.
+- BM25 search works out each matching document's length part once per
+  query, for all of them at once, so it is faster than before: about 9 ms a
+  query on SciFact, where it took 16.
 - `k1` may be at most 1e30 (`scoring.MAX_K1`): a larger one could overflow a
   32-bit score into NaN.
 - `docker-compose.yml` pins Elasticsearch by digest. CI uses the same image,

@@ -106,11 +106,16 @@ def _lucene_weighted_length(lengths: Mapping[str, int], weights: Mapping[str, fl
     """``lucene_weighted_length`` without its checks."""
     total = 0.0
     for field in sorted(weights):
-        weighted = _float32(_float32(weights[field]) * lucene_length(lengths[field]))
+        weighted = _float32(_float32(weights[field]) * _lucene_length(lengths[field]))
         total = _float32(total + weighted)
-    # Lucene rounds with Java's Math.round, whose int result stops at 2**31 - 1.
+    return _lucene_round(total)
+
+
+def _lucene_round(total: float) -> int:
+    """A weighted length rounded the way Lucene stores it: with Java's
+    Math.round, whose int result stops at 2**31 - 1, then in one byte."""
     rounded = JAVA_INT_MAX if total >= JAVA_INT_MAX else math.floor(total + 0.5)
-    return lucene_length(rounded)
+    return _lucene_length(rounded)
 
 
 def tfidf_idf(n: float, df: float) -> float:
@@ -146,6 +151,11 @@ def lucene_length(length: int) -> int:
     """
     if not _is_length(length):
         raise ValueError(f"length must be an int >= 0, got {length!r}")
+    return _lucene_length(length)
+
+
+def _lucene_length(length: int) -> int:
+    """``lucene_length`` without its check."""
     if length < _EXACT_NORMS:
         return length
     rest = length - _EXACT_NORMS
@@ -206,18 +216,39 @@ def _lucene_weight(idf: float, k1: float) -> float:
     return _float32(_float32(1 + _float32(k1)) * idf)
 
 
-def _lucene_norm_inverse(length: int, avgdl: float, k1: float, b: float) -> float:
-    """1 / (k1 * (1 - b + b * length / avgdl)), each step in 32-bit floats.
+def _lucene_weighted_lengths(
+    columns: Sequence[Sequence[int]], weights: Sequence[float]
+) -> list[int]:
+    """``_lucene_weighted_length`` for many documents at once.
 
-    ``length`` is the document length Lucene stores (one byte), and
+    ``columns`` holds one list per searched field, in field name order: that
+    field's length in each document. ``weights`` holds the fields' weights,
+    in the same order.
+    """
+    totals = [0.0] * len(columns[0])
+    for column, weight in zip(columns, weights, strict=True):
+        weight32 = _float32(weight)
+        weighted = array("f", [weight32 * _lucene_length(length) for length in column])
+        totals = _float32_all([total + part for total, part in zip(totals, weighted, strict=True)])
+    return [_lucene_round(total) for total in totals]
+
+
+def _lucene_norm_inverses(lengths: Sequence[int], avgdl: float, k1: float, b: float) -> list[float]:
+    """1 / (k1 * (1 - b + b * length / avgdl)) for each length, each step in
+    32-bit floats.
+
+    ``lengths`` are document lengths as Lucene stores them (one byte), and
     ``avgdl`` the average length, already a 32-bit float. When the divisor
     is 0 (k1 = 0, or b = 1 and a length of 0), Java's division gives
     infinity, and the clause then scores its whole weight.
     """
     k1, b = _float32(k1), _float32(b)
-    share = _float32(_float32(b * _float32(length)) / avgdl)
-    divisor = _float32(k1 * _float32(_float32(1 - b) + share))
-    return math.inf if divisor == 0 else _float32(1 / divisor)
+    keep = _float32(1 - b)
+    scaled = array("f", [b * length for length in array("f", lengths)])
+    shares = array("f", [value / avgdl for value in scaled])
+    sums = array("f", [keep + share for share in shares])
+    divisors = array("f", [k1 * value for value in sums])
+    return _float32_all([1 / divisor if divisor else math.inf for divisor in divisors])
 
 
 def _lucene_freqs(counts: Sequence[Sequence[int]], weights: Sequence[float]) -> list[float]:
@@ -244,7 +275,7 @@ def _lucene_bm25(weight: float, freqs: Sequence[float], inverses: Sequence[float
 
     weight - weight / (1 + freq * normInverse), which is BM25's
     weight * freq / (freq + k1 * (1 - b + b * dl / avgdl)), rounded after
-    every step. ``freqs`` and ``inverses`` (from ``_lucene_norm_inverse``)
+    every step. ``freqs`` and ``inverses`` (from ``_lucene_norm_inverses``)
     hold one value per document.
     """
     scaled = array("f", [freq * inverse for freq, inverse in zip(freqs, inverses, strict=True)])
@@ -277,6 +308,8 @@ def lucene_weighted_length(lengths: Mapping[str, int], weights: Mapping[str, flo
     ``lucene_length``.
     """
     _check_weights(lengths, weights)
+    if not all(_is_length(lengths[field]) for field in weights):
+        raise ValueError("lengths must be ints >= 0")
     return _lucene_weighted_length(lengths, weights)
 
 

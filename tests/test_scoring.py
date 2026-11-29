@@ -13,8 +13,9 @@ from searchengine.scoring import (
     _lucene_bm25,
     _lucene_freqs,
     _lucene_idf,
-    _lucene_norm_inverse,
+    _lucene_norm_inverses,
     _lucene_weight,
+    _lucene_weighted_lengths,
     check_bm25_params,
     float32,
     lucene_length,
@@ -323,15 +324,46 @@ def test_lucene_freqs_match_rounding_one_value_at_a_time(rows, weights):
 def test_the_norm_inverse_rounds_every_step():
     """1 / (1.2 * (0.25 + 0.75 * 1 / 4)) is 1.9047619 rounded once; Lucene's
     steps give the 32-bit float below it."""
-    assert _lucene_norm_inverse(1, 4.0, 1.2, 0.75) == float32(1.9047618)
+    assert _lucene_norm_inverses([1], 4.0, 1.2, 0.75) == [float32(1.9047618)]
     assert float32(1 / (1.2 * (1 - 0.75 + 0.75 * 1 / 4.0))) == float32(1.9047619)
+
+
+@given(
+    st.lists(st.integers(0, JAVA_INT_MAX), min_size=1),
+    st.floats(min_value=1, max_value=1e9, width=32),
+    st.floats(min_value=0, max_value=MAX_K1),
+    st.floats(min_value=0, max_value=1),
+)
+def test_norm_inverses_of_many_lengths_match_rounding_one_step_at_a_time(lengths, avgdl, k1, b):
+    """array("f") rounds a whole list at once; it must give the same bits as
+    float32() after every step, for one length at a time."""
+    k1_32, b_32 = float32(k1), float32(b)
+
+    def one(length: int) -> float:
+        share = float32(float32(b_32 * float32(length)) / avgdl)
+        divisor = float32(k1_32 * float32(float32(1 - b_32) + share))
+        return math.inf if divisor == 0 else float32(1 / divisor)
+
+    assert _lucene_norm_inverses(lengths, avgdl, k1, b) == [one(length) for length in lengths]
+
+
+@given(
+    st.lists(st.tuples(st.integers(0, 10**6), st.integers(0, 10**6)), min_size=1),
+    st.floats(MIN_FIELD_WEIGHT, MAX_FIELD_WEIGHT),
+    st.floats(MIN_FIELD_WEIGHT, MAX_FIELD_WEIGHT),
+)
+def test_weighted_lengths_of_many_documents_match_one_at_a_time(rows, body, title):
+    weights = {"body": body, "title": title}
+    expected = [lucene_weighted_length({"body": b, "title": t}, weights) for b, t in rows]
+    columns = [[b for b, _ in rows], [t for _, t in rows]]  # in field name order
+    assert _lucene_weighted_lengths(columns, [body, title]) == expected
 
 
 @pytest.mark.parametrize(("length", "k1", "b"), [(7, 0.0, 0.75), (0, 1.2, 1.0), (7, 1e-50, 0.5)])
 def test_the_norm_inverse_is_infinite_when_its_divisor_is_zero(length, k1, b):
     """Java's division by a 32-bit zero gives infinity, where Python's raises.
     (1e-50 is 0 as a 32-bit float.) A clause then scores its whole weight."""
-    inverse = _lucene_norm_inverse(length, 4.0, k1, b)
+    [inverse] = _lucene_norm_inverses([length], 4.0, k1, b)
     assert inverse == math.inf
     assert _lucene_bm25(2.5, [3.0], [inverse]) == [2.5]
 
