@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import urllib.error
 import urllib.request
 from collections.abc import Iterator, Sequence
@@ -22,6 +23,8 @@ from elasticsearch import Elasticsearch
 from searchengine import Hit, InvertedIndex, SearchOptions, analyze_tokens
 from searchengine.datasets import load_jsonl
 from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError, default_url
+from searchengine.index import MAX_RESULTS
+from searchengine.scoring import float32
 
 pytestmark = pytest.mark.integration
 
@@ -38,7 +41,9 @@ PHRASES = ['"inverted index"', '"search engine"', '"ranking function"']
 WORDS = ["ranking", "search", "index", "query", "score", "document", "elasticsearch", "lucene"]
 # Correctly spelled words whose stems are in the index, a typo, and a fine query.
 SUGGEST = ["analyzer", "ranked", "indexed", "tokenizes", "lucen", "elastisearch rankng", "bm25"]
-TOLERANCE = 1e-6  # Lucene computes in 32-bit floats
+# Where the engines differ by design (a weighted phrase), Elasticsearch's own
+# scores are compared with each other, to within its 32-bit rounding.
+TOLERANCE = 1e-6
 
 
 def _reachable(url: str) -> bool:
@@ -93,12 +98,13 @@ def scratch_index(client: Elasticsearch) -> Iterator[ElasticsearchEngine]:
 
 
 def compare(scratch_hits: Sequence[Hit], es_hits: Sequence[EsHit]) -> None:
-    """The same documents, with the same scores."""
-    ours = {hit.doc_id: hit.score for hit in scratch_hits}
-    theirs = {hit.doc_id: hit.score for hit in es_hits}
-    assert ours.keys() == theirs.keys()
-    for doc_id, score in theirs.items():
-        assert ours[doc_id] == pytest.approx(score, rel=TOLERANCE), doc_id
+    """The same documents in the same order, with the same 32-bit scores.
+
+    Elasticsearch writes each score as the shortest decimal that reads back
+    as the same 32-bit float, so float32() of it is the score, bit for bit.
+    """
+    ours = [(hit.doc_id, hit.score) for hit in scratch_hits]
+    assert ours == [(hit.doc_id, float32(hit.score)) for hit in es_hits]
 
 
 @pytest.mark.parametrize("query", QUERIES)
@@ -263,6 +269,64 @@ def test_scores_equal_in_exact_arithmetic_tie_in_both_engines(scratch_index):
         ours = [hit.doc_id for hit in scratch.search("x y z", k=k)]
         theirs = [hit.doc_id for hit in scratch_index.search("x y z", k=k).hits]
         assert theirs == ours == ["1", "2"][:k]
+
+
+def _near_tie_corpus(seed: int, size: int) -> list[dict[str, str]]:
+    """Documents made of four query words and filler words, at random.
+
+    So few distinct words give thousands of scores within a few 32-bit
+    steps of each other: the near ties that only Lucene's own 32-bit steps
+    sort as Elasticsearch does.
+    """
+    rng = random.Random(seed)
+    words = ["alpha", "beta", "gamma", "delta"]
+    filler = [f"fill{n}" for n in range(30)]
+    docs = []
+    for n in range(size):
+        title = rng.choices(words, k=rng.randint(0, 3)) + rng.choices(filler, k=rng.randint(0, 4))
+        body = rng.choices(words, k=rng.randint(0, 6)) + rng.choices(filler, k=rng.randint(0, 25))
+        rng.shuffle(title)
+        rng.shuffle(body)
+        docs.append(
+            {
+                "id": f"d{n:04d}",
+                "title": " ".join(title) or "fill0",
+                "body": " ".join(body) or "fill1",
+            }
+        )
+    return docs
+
+
+def test_near_ties_come_in_the_same_order_with_the_same_scores(scratch_index):
+    """Rounding 64-bit scores to 32 bits only at the end gave these 40
+    queries the same scores to 7 digits, yet put the documents of 3 of them
+    in another order than Elasticsearch: neighbouring 32-bit floats, or
+    equal ones, came out the other way round."""
+    docs = _near_tie_corpus(seed=6, size=1500)
+    scratch = InvertedIndex()
+    scratch.add_many(docs)
+    scratch_index.index_documents(docs)
+    queries = [
+        "alpha beta",
+        "gamma delta",
+        "alpha beta gamma",
+        "alpha beta gamma delta",
+        "beta delta",
+    ]
+    for query in queries:
+        for weights in [
+            None,
+            {"title": 1.7, "body": 1.3},
+            {"title": 1.1, "body": 2.3},
+            {"body": 1.0},
+        ]:
+            for mode in ("or", "and"):
+                options = SearchOptions(mode=mode)
+                ours = scratch.search(query, k=MAX_RESULTS, options=options, field_weights=weights)
+                theirs = scratch_index.search(
+                    query, k=MAX_RESULTS, options=options, field_weights=weights
+                )
+                compare(ours, theirs.hits)
 
 
 def test_an_alias_of_the_index_can_be_used(engines, client):
