@@ -24,7 +24,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
-from searchengine.analyzer import ENGLISH_STOPWORDS, MAX_TOKEN_LENGTH
+from searchengine.elasticsearch import index_definition
 
 ROOT: Final = Path(__file__).resolve().parent.parent
 OUTPUT: Final = ROOT / "tests" / "data" / "es_parity.json"
@@ -137,25 +137,8 @@ def analyzer_cases(url: str) -> list[list[Any]]:
 
 
 def create_index(url: str, corpus: list[dict[str, str]]) -> None:
-    analysis = {
-        "tokenizer": {"words": {"type": "pattern", "pattern": "[^\\p{L}\\p{M}\\p{N}]+"}},
-        "filter": {
-            "max_length": {"type": "length", "max": MAX_TOKEN_LENGTH},
-            "english_stop": {"type": "stop", "stopwords": sorted(ENGLISH_STOPWORDS)},
-        },
-        "analyzer": {
-            "scratch": {
-                "type": "custom",
-                "tokenizer": "words",
-                "filter": ["lowercase", "max_length", "english_stop", "porter_stem"],
-            }
-        },
-    }
-    text = {"type": "text", "analyzer": "scratch"}
-    settings = {"number_of_shards": 1, "number_of_replicas": 0, "analysis": analysis}
-    mappings = {"properties": {"title": text, "body": text}}
     request(f"{url}/{INDEX}?ignore_unavailable=true", "DELETE")
-    request(f"{url}/{INDEX}", "PUT", {"settings": settings, "mappings": mappings})
+    request(f"{url}/{INDEX}", "PUT", index_definition())
     lines = []
     for doc in corpus:
         lines.append(json.dumps({"create": {"_index": INDEX, "_id": doc["id"]}}))
