@@ -663,6 +663,13 @@ def test_escape_stops_the_lookup_on_its_way_before_the_list_opens(page, answers)
     expect(page.get_by_role("listbox", name="Titles")).to_be_hidden()
 
 
+def test_escape_with_no_list_open_is_left_to_the_browser(page):
+    stop_the_clock(page)  # no lookup starts, so no list opens
+    box(page).press_sequentially("inv")
+    box(page).press("Escape")  # Chromium's own Escape empties a search box
+    expect(box(page)).to_have_value("")
+
+
 def test_emptying_the_box_stops_the_lookup_at_once(page, answers):
     stop_the_clock(page)  # a pause after typing ends only when the test says
     with answers.held("/api/autocomplete", prefix="inv"):
