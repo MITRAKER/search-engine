@@ -208,6 +208,14 @@ def test_a_match_near_the_end_ends_the_snippet_with_the_text():
     assert matches(segments) == ["inverted", "index"]
 
 
+def test_a_match_near_the_end_still_gets_a_full_snippet():
+    """There the window starts earlier, so that it still fills the snippet."""
+    text = FILLER * 8 + "The inverted index ends here."
+    segments = snippet(text, terms("inverted index"))
+    assert matches(segments) == ["inverted", "index"]
+    assert SNIPPET_LENGTH - 20 <= len(plain(segments[1:])) <= SNIPPET_LENGTH
+
+
 def test_without_a_match_the_snippet_is_the_opening():
     segments = snippet(LONG, terms("nothing here"))
     assert segments[0].text.startswith("Lorem ipsum")

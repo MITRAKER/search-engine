@@ -1319,7 +1319,8 @@ offsets and positions kept, so each term knows where its word is. The
 snippet is the window of about 160 characters that holds the most different
 query words (then the most matches), found in one pass with two pointers. It
 starts a little before its first match, for context, and is cut between
-words.
+words. Near the end of the text it starts earlier, so that it still holds
+about 160 characters.
 
 A **quoted phrase** marks only where the whole phrase occurs, as one piece
 from its first word to its last, as Elasticsearch marks it: "search engine"

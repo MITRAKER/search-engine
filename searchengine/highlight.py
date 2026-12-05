@@ -184,13 +184,15 @@ def _space_after(text: str, low: int, high: int) -> int:
 def _window(text: str, first: int, length: int) -> tuple[int, int]:
     """Where a snippet of about ``length`` characters around ``first`` starts and ends.
 
-    It starts up to a quarter of its length before ``first``, for context,
-    and both ends fall between words when they can.
+    It starts up to a quarter of its length before ``first``, for context.
+    Near the end of the text it starts earlier, so that it still holds about
+    ``length`` characters, but never after ``first``. Both ends fall between
+    words when they can.
     """
-    context = length // 4
+    low = min(first - length // 4, len(text) - length)
     start = 0
-    if first > context:
-        space = _space_after(text, first - context, first)
+    if low > 0:
+        space = _space_after(text, low, first)
         start = space + 1 if space >= 0 else first
     end = start + length
     if end >= len(text):
@@ -204,12 +206,14 @@ def snippet(
 ) -> list[Segment]:
     """About ``length`` characters of the text, where the query's words are thickest.
 
-    The snippet starts a little before its first match, for context, and is
-    cut between words; an ellipsis shows where text was left out. That first
-    match is always shown whole, as Elasticsearch shows it: a match longer
-    than the snippet, such as a long quoted phrase, ends it, and makes it
-    longer than ``length``, up to MAX_SNIPPET_LENGTH characters. A text
-    without a match gives its opening, like Elasticsearch's ``no_match_size``.
+    The snippet starts a little before its first match, for context, or
+    earlier near the end of the text, so that it is not cut short there.
+    That first match is always shown whole, as Elasticsearch shows it: a
+    match longer than the snippet, such as a long quoted phrase, ends it,
+    and makes it longer than ``length``, up to MAX_SNIPPET_LENGTH
+    characters. The snippet is cut between words, and an ellipsis shows
+    where text was left out. A text without a match gives its opening, like
+    Elasticsearch's ``no_match_size``.
     """
     _check(text, terms)
     if isinstance(length, bool) or not isinstance(length, int):
