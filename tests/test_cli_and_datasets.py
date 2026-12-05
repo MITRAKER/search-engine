@@ -127,7 +127,7 @@ def test_load_jsonl_rejects_invalid_utf8(tmp_path):
 
 def test_line_limit_counts_bytes_not_characters(tmp_path, monkeypatch):
     path = tmp_path / "docs.jsonl"
-    path.write_text('{"a":"éé"}\n', encoding="utf-8")  # 11 characters, 13 bytes
+    path.write_text('{"a":"éé"}\n', encoding="utf-8", newline="\n")
     monkeypatch.setattr("searchengine.datasets.MAX_LINE_BYTES", 12)
     with pytest.raises(ValueError, match="longer than 12 bytes"):
         list(load_jsonl(path))

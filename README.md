@@ -29,14 +29,15 @@ words tested.
 
 ## Features
 
-| | From scratch (`searchengine`) | Elasticsearch (milestone 3) |
+| | From scratch (`searchengine`) | Elasticsearch 9.5.5 |
 |---|---|---|
 | Text analysis | Unicode tokenizer, Lucene stopwords, Porter stemmer | same pipeline as a custom analyzer |
 | Index | positional inverted index, per field | Lucene segments |
-| Ranking | BM25F with query-time field weights, TF-IDF | BM25, `combined_fields` |
-| Queries | OR, AND, exact phrases (with stopword gaps) | `match`, `match_phrase` |
-| Typos | Levenshtein distance, `AUTO` fuzziness, "did you mean" | `fuzziness: AUTO`, suggesters |
-| Insight | `explain()` breaks every score down | `_explain` API |
+| Ranking | BM25F with query-time field weights, TF-IDF | Weighted `combined_fields` BM25F |
+| Queries | OR, AND, exact phrases (with stopword gaps) | Cross-field OR/AND and phrase queries |
+| Typos | Levenshtein distance, `AUTO` fuzziness, "did you mean" | `fuzziness: AUTO` |
+| Insight | `explain()` breaks every score down | Lucene score explanations |
+| Autocomplete and facets | | Title autocomplete, category counts and exact filters |
 
 ## Quick start
 
@@ -57,6 +58,28 @@ index.add({"id": "1", "title": "Inverted index", "body": "Maps every term to its
 hits = index.search("inverted", options=SearchOptions(fuzzy=True))
 ```
 
+### Elasticsearch demo
+
+[Watch the 26-second screen recording](docs/search-engine-demo.mp4) to see the
+same query on both engines, title autocomplete, category filtering, and the
+SciFact benchmark results.
+
+```bash
+docker compose up -d --wait
+searchengine --es-url http://127.0.0.1:9200 "inverted index" -k 3
+searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"
+searchengine --es-url http://127.0.0.1:9200 --category indexing "index"
+```
+
+The CLI indexes the selected JSON Lines file in a temporary index for each run.
+For repeated requests, use `ElasticsearchIndex` from `searchengine.elasticsearch`
+and add the corpus once. The bundled Compose service is for loopback development.
+
+Both engines reached **0.6860 nDCG@10** and **0.8164 Recall@10** across 300
+judged SciFact queries. Median latency on the benchmark machine was **42.88 ms**
+from scratch and **27.88 ms** with Elasticsearch. See the [benchmark report](docs/scifact-benchmark.md)
+for the methodology, p95 latency, and commands to reproduce the comparison.
+
 ## Project status
 
 | Milestone | What | Status |
@@ -64,8 +87,8 @@ hits = index.search("inverted", options=SearchOptions(fuzzy=True))
 | 1 | Project setup, dataset loading | ✅ |
 | 2 | From-scratch engine: analyzer, inverted index, BM25F, phrases, typos | ✅ |
 | 2b | Professional engineering: CI/CD, quality gates, NASA/JPL rules | ✅ |
-| 3 | Elasticsearch: analyzers, boosting, autocomplete, facets, parity tests | ⏳ |
-| 4 | Evaluation on SciFact: nDCG@10, recall, latency, from scratch vs Elasticsearch | ⏳ |
+| 3 | Elasticsearch: analyzers, boosting, autocomplete, facets, parity tests | ✅ |
+| 4 | Evaluation on SciFact: nDCG@10, recall, latency, from scratch vs Elasticsearch | ✅ |
 | 5 | Web UI and API | ⏳ |
 
 ## Engineering
@@ -94,10 +117,11 @@ searchengine/
   index.py       inverted index, BM25F and TF-IDF search, phrases, explain
   scoring.py     the ranking formulas
   spelling.py    edit distance and typo correction
+  elasticsearch.py  Elasticsearch index, search, autocomplete, and facets
   datasets.py    JSON Lines and SciFact loaders
   cli.py         command line
   data/          25-document sample dataset
-scripts/         JPL rule checker, golden-file recorder, release notes
+scripts/         SciFact benchmark, JPL rule checker, golden-file recorder, release notes
 tests/           unit, property-based and golden-file tests (Elasticsearch as the oracle)
 docs/            coding standard
 ```
