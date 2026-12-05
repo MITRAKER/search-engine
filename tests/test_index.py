@@ -1,10 +1,13 @@
 import itertools
 import json
 import math
+import struct
+from collections import Counter
 from collections.abc import Callable
+from fractions import Fraction
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from searchengine import InvertedIndex, SearchOptions, analyze_tokens, bm25_idf
@@ -207,23 +210,24 @@ def lucene_reference(
 ) -> dict[str, float]:
     """The scores Elasticsearch's combined_fields gives a word query: Lucene's
     BM25F worked out one value at a time, with float32() after every step.
-    It shares no code with the index, only the public helpers."""
+    A repeated word is one clause, boosted by its count (BooleanQuery merges
+    equal clauses). It shares no code with the index, only the public helpers."""
     words = {
         doc["id"]: {f: [t.term for t in analyze_tokens(doc[f])] for f in weights} for doc in docs
     }
     n = max(sum(1 for doc in words.values() if doc[field]) for field in weights)
     totals = {field: sum(len(doc[field]) for doc in words.values()) for field in weights}
     avgdl = float32(lucene_weighted_total(totals, weights) / n) if n else 0.0
-    terms = [token.term for token in analyze_tokens(query)]
+    terms = Counter(token.term for token in analyze_tokens(query))
     parts: dict[str, list[float]] = {}
-    for term in terms:
+    for term, count in terms.items():
         df = max(sum(1 for doc in words.values() if term in doc[field]) for field in weights)
         idf = float32(math.log(1 + (n - df + 0.5) / (df + 0.5))) if df else 0.0
-        weight = float32(float32(1 + float32(options.k1)) * idf)
+        weight = float32(float32(count * float32(1 + java_float(options.k1))) * idf)
         for doc_id, doc in words.items():
             freq = 0.0
             for field in sorted(weights):
-                freq = float32(freq + float32(float32(weights[field]) * doc[field].count(term)))
+                freq = float32(freq + float32(java_float(weights[field]) * doc[field].count(term)))
             if freq:
                 length = lucene_weighted_length({f: len(doc[f]) for f in weights}, weights)
                 scaled = float32(freq * norm_inverse(length, avgdl, options))
@@ -234,9 +238,21 @@ def lucene_reference(
     return {doc_id: float32(sum(found)) for doc_id, found in parts.items()}
 
 
+def java_float(value: float) -> float:
+    """What Java's Float.parseFloat reads from repr(value), the text that
+    Elasticsearch gets: the 32-bit float nearest to the text, the even one
+    on a tie. One of float32(value) and its two neighbours."""
+    text = Fraction(repr(float(value)))
+    bits = struct.unpack("<I", struct.pack("<f", value))[0]
+    near: list[float] = [
+        struct.unpack("<f", struct.pack("<I", b))[0] for b in (bits - 1, bits, bits + 1) if b >= 0
+    ]
+    return min(near, key=lambda c: (abs(Fraction(c) - text), struct.pack("<f", c)[0] % 2))
+
+
 def norm_inverse(length: int, avgdl: float, options: SearchOptions) -> float:
     """1 / (k1 * (1 - b + b * length / avgdl)), each step in 32-bit floats."""
-    k1, b = float32(options.k1), float32(options.b)
+    k1, b = java_float(options.k1), java_float(options.b)
     norm = float32(k1 * float32(float32(1 - b) + float32(float32(b * float32(length)) / avgdl)))
     return math.inf if norm == 0 else float32(1 / norm)  # Java: x / 0f is infinity
 
@@ -259,17 +275,30 @@ def lucene_index(docs: list[dict[str, str]]) -> tuple[InvertedIndex, list[dict[s
 @settings(max_examples=150, deadline=None)
 @given(
     corpora,
-    st.lists(st.sampled_from([*VOCABULARY, "bird"]), min_size=1, max_size=3).map(" ".join),
+    st.lists(st.sampled_from([*VOCABULARY, "bird"]), min_size=1, max_size=5).map(" ".join),
     field_weights,
     st.builds(
         SearchOptions,
         mode=st.sampled_from(["or", "and"]),
-        k1=st.sampled_from([0.0, 0.5, 1.2, 2.0]),
-        b=st.sampled_from([0.0, 0.75, 1.0]),
+        k1=st.sampled_from([0.0, 0.5, 1.2, 2.0, 1 + 2**-24]),
+        b=st.sampled_from([0.0, 0.75, 1.0, 0.5 + 2**-25]),
     ),
 )
+@example(  # one word three times: 3 * (1 + k1) is rounded to 32 bits first
+    [{"title": "cat", "body": "", "tags": ""}],
+    "cat cat cat",
+    {"title": 1.0},
+    SearchOptions(k1=0.5, b=0.0),
+)
+@example(  # weights halfway between two 32-bit floats, read from their text
+    [{"title": "cat dog", "body": "cat cat fish", "tags": ""}, {"title": "", "body": "cat"}],
+    "cat",
+    {"title": 1 + 2**-24, "body": 1 + 3 * 2**-24},
+    SearchOptions(),
+)
 def test_scores_are_lucenes_32_bit_steps(docs, query, weights, options):
-    """Over one, two or three weighted fields, OR and AND, any k1 and b."""
+    """Over one, two or three weighted fields, OR and AND, any k1 and b, and
+    words that the query repeats."""
     index, numbered = lucene_index(docs)
     hits = index.search(query, k=MAX_RESULTS, options=options, field_weights=weights)
     expected = lucene_reference(numbered, query, weights, options)
