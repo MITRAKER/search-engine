@@ -116,15 +116,30 @@ def _check_word(word: object) -> None:
 def java_length(word: str) -> int:
     """Length in UTF-16 code units, the way Java (and so Lucene) counts."""
     _check_word(word)
-    if word.isascii():
-        return len(word)
-    return len(word.encode("utf-16-le")) // 2
+    return _java_length(word)
 
 
 def is_searchable(word: str) -> bool:
     """Whether a lowercase token survives analysis: not a stopword, not too long."""
     _check_word(word)
-    return word not in ENGLISH_STOPWORDS and java_length(word) <= MAX_TOKEN_LENGTH
+    return _is_searchable(word)
+
+
+# The two functions below skip the check of their public versions.
+# analyze_tokens runs them on every word the tokenizer makes, and those are
+# always strings, so checking again would only slow indexing down.
+
+
+def _java_length(word: str) -> int:
+    """``java_length`` without its check."""
+    if word.isascii():
+        return len(word)
+    return len(word.encode("utf-16-le")) // 2
+
+
+def _is_searchable(word: str) -> bool:
+    """``is_searchable`` without its check."""
+    return word not in ENGLISH_STOPWORDS and _java_length(word) <= MAX_TOKEN_LENGTH
 
 
 def tokenize(text: str) -> list[str]:
@@ -142,7 +157,7 @@ def analyze_tokens(text: str) -> list[Token]:
     """
     tokens: list[Token] = []
     for position, word in enumerate(tokenize(text)):
-        if is_searchable(word):
+        if _is_searchable(word):
             tokens.append(Token(porter_stem(word), word, position))
     return tokens
 

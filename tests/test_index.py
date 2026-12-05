@@ -1,25 +1,32 @@
 import itertools
 import json
 import math
+import re
 import struct
+import tracemalloc
 from collections import Counter
 from collections.abc import Callable
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from searchengine import InvertedIndex, SearchOptions, analyze_tokens, bm25_idf
+from searchengine.analyzer import MAX_TOKEN_LENGTH
 from searchengine.index import (
     MAX_FIELDS,
+    MAX_INDEX_BYTES,
     MAX_QUERY_LENGTH,
     MAX_QUERY_TERMS,
     MAX_RESULTS,
     check_field_names,
+    resolve_field_weights,
     split_phrase,
 )
 from searchengine.scoring import (
+    JAVA_INT_MAX,
     MAX_FIELD_WEIGHT,
     MAX_K1,
     MIN_FIELD_WEIGHT,
@@ -27,6 +34,7 @@ from searchengine.scoring import (
     lucene_weighted_length,
     lucene_weighted_total,
 )
+from searchengine.spelling import MAX_WORD_LENGTH
 from tests.helpers import make_index
 
 # ---------- indexing ----------
@@ -60,6 +68,20 @@ def test_extra_fields_are_stored_not_indexed():
 def test_invalid_documents_are_rejected(doc, error):
     with pytest.raises(error):
         InvertedIndex().add(doc)
+
+
+def test_indexing_does_not_check_each_token_again(monkeypatch):
+    """The analyzer only makes strings short enough for the spelling index,
+    so indexing skips the word checks of the public analyzer and spelling
+    functions. Run once per token, they slowed indexing down."""
+
+    def checked_again(word: object) -> None:
+        raise AssertionError(f"{word!r} was checked again")
+
+    monkeypatch.setattr("searchengine.analyzer._check_word", checked_again)
+    monkeypatch.setattr("searchengine.spelling._check_word", checked_again)
+    index = make_index("Cats and dogs", "a dog")
+    assert index.spelling.counts == {"cats": 1, "dogs": 1, "dog": 1}
 
 
 def test_duplicate_id_rejected():
@@ -140,6 +162,8 @@ def test_shorter_documents_win_ties_on_frequency():
         {"title": MAX_FIELD_WEIGHT * 2},
         {"title": math.inf},
         {"title": math.nan},
+        {"title": 10**400},  # compared before it becomes a float: no OverflowError
+        {"title": -(10**400)},
     ],
 )
 def test_invalid_field_weights(weights):
@@ -157,6 +181,23 @@ def test_field_weights_at_the_limits_work():
 def test_field_weights_must_be_numbers_in_a_mapping(weights):
     with pytest.raises(TypeError):
         make_index("x").search("x", field_weights=weights)
+
+
+@pytest.mark.parametrize(
+    ("fields", "error"),
+    [
+        ("title", TypeError),  # would become one field per letter
+        (b"body", TypeError),  # would become one field per byte value
+        ([1, 2], TypeError),
+        ([], ValueError),  # would give no weights at all
+        (["title", "title"], ValueError),
+        ([f"f{number}" for number in range(MAX_FIELDS + 1)], ValueError),
+    ],
+)
+def test_resolve_field_weights_checks_the_field_names(fields, error):
+    for weights in (None, {"title": 2.0}):
+        with pytest.raises(error, match="field"):
+            resolve_field_weights(fields, weights)
 
 
 # ---------- the statistics Lucene's combined_fields uses ----------
@@ -416,6 +457,21 @@ def test_a_phrase_idf_is_the_sum_of_its_terms_32_bit_idfs():
     assert part.idf != float32(bm25_idf(3, 1) + bm25_idf(3, 3))
 
 
+@pytest.mark.parametrize("ranker", ["bm25", "tfidf"])
+def test_weighted_frequencies_may_pass_the_largest_java_int(ranker):
+    """bm25_tf and tfidf_tf take at most JAVA_INT_MAX, like Lucene's counts,
+    but a field-weighted frequency is not a count: 2.2 million matches at
+    weight 1000 are 2.2 billion, and the index must still score them."""
+    index = make_index("cat", "dog")
+    index.postings["cat"]["1"]["body"] = list(range(2_200_000))
+    options = SearchOptions(ranker=ranker)
+    [part] = index.explain("cat", "1", options=options, field_weights={"body": 1000.0})
+    assert part.tf == 2_200_000_000 > JAVA_INT_MAX
+    assert part.idf == pytest.approx(math.log(2))
+    tf_part = math.log1p(part.tf) if ranker == "tfidf" else 2.2  # BM25 saturates at k1 + 1
+    assert part.score == pytest.approx(part.idf * tf_part)
+
+
 # ---------- ranking on the sample dataset ----------
 
 
@@ -477,7 +533,13 @@ def test_k_must_be_an_int(sample_index, k):
 
 @pytest.mark.parametrize(
     "options",
-    [SearchOptions(k1=math.inf), SearchOptions(k1=-1), SearchOptions(b=1.5), SearchOptions(b=-0.1)],
+    [
+        SearchOptions(k1=math.inf),
+        SearchOptions(k1=-1),
+        SearchOptions(k1=10**400),  # no OverflowError either
+        SearchOptions(b=1.5),
+        SearchOptions(b=-0.1),
+    ],
 )
 def test_bm25_parameters_are_checked_before_scoring(options):
     """Checked up front, even when nothing matches (k1 = inf would give NaN)."""
@@ -542,6 +604,21 @@ def test_query_text_is_bounded_before_any_analysis(sample_index):
     assert sample_index.search("a" * MAX_QUERY_LENGTH) == []  # one token, too long to index
 
 
+def test_a_quoted_phrase_of_the_longest_words_fits_the_query_limit():
+    """MAX_QUERY_TERMS words of the longest kind, a space between each two
+    and the two quotes of a phrase make the longest query allowed. One
+    character more is refused."""
+    pairs = [chr(ord("a") + n % 26) + chr(ord("a") + n // 26) for n in range(MAX_QUERY_TERMS)]
+    words = [(pair * MAX_TOKEN_LENGTH)[:MAX_TOKEN_LENGTH] for pair in pairs]
+    phrase = '"' + " ".join(words) + '"'
+    assert len(phrase) == MAX_QUERY_LENGTH
+    index = make_index(" ".join(words), " ".join(reversed(words)))
+    assert len(index.parse(phrase).tokens) == MAX_QUERY_TERMS
+    assert [hit.doc_id for hit in index.search(phrase)] == ["1"]
+    with pytest.raises(ValueError, match=f"limited to {MAX_QUERY_LENGTH} characters"):
+        index.search(phrase + " ")
+
+
 @pytest.mark.parametrize(
     "options",
     [SearchOptions(fuzzy="yes"), SearchOptions(lucene_norms=1)],  # type: ignore[arg-type]
@@ -549,6 +626,13 @@ def test_query_text_is_bounded_before_any_analysis(sample_index):
 def test_switches_must_be_true_or_false(sample_index, options):
     with pytest.raises(TypeError, match="True or False"):
         sample_index.search("search", options=options)
+
+
+@pytest.mark.parametrize("fuzzy", ["no", "", 1, 0, [0], None])
+def test_parse_takes_only_true_or_false_for_fuzzy(sample_index, fuzzy):
+    """parse() has a fuzzy switch of its own: "no" must not turn it on."""
+    with pytest.raises(TypeError, match="True or False"):
+        sample_index.parse("serch", fuzzy=fuzzy)
 
 
 def test_parse_checks_the_fields_it_is_given(sample_index):
@@ -742,10 +826,28 @@ def index_file(**changes: object) -> str:
     return json.dumps({**good, **changes})
 
 
+def index_file_with_id(doc_id: str) -> str:
+    """A file with one document, stored under ``doc_id``."""
+    return index_file(
+        docs={doc_id: {"id": doc_id, "body": "cat"}},
+        field_lengths={doc_id: {"body": 1}},
+        postings={"cat": {doc_id: {"body": [0]}}},
+    )
+
+
 def test_index_file_helper_makes_a_valid_file(tmp_path):
     path = tmp_path / "good.json"
     path.write_text(index_file())
     assert [hit.doc_id for hit in InvertedIndex.load(path).search("cat")] == ["1"]
+
+
+def test_load_accepts_the_longest_document_id(tmp_path):
+    longest = "\N{LATIN SMALL LETTER E WITH ACUTE}" * 256  # 512 bytes in UTF-8
+    path = tmp_path / "index.json"
+    path.write_text(index_file_with_id(longest))
+    index = InvertedIndex.load(path)
+    assert [hit.doc_id for hit in index.search("cat")] == [longest]
+    assert index.explain("cat", longest) != []
 
 
 @pytest.mark.parametrize(
@@ -778,15 +880,32 @@ def test_index_file_helper_makes_a_valid_file(tmp_path):
         index_file(field_lengths={"1": {"body": 0}}),
         index_file(field_lengths={"1": {"body": 2}}),
         index_file(field_lengths={"1": {"body": 2}}, postings={"cat": {"1": {"body": [3, 1]}}}),
+        # Document ids have the limits add() gives them: 1 to 512 bytes.
+        index_file_with_id(""),
+        index_file_with_id("x" * 513),
+        index_file_with_id("\N{LATIN SMALL LETTER E WITH ACUTE}" * 257),  # 514 bytes
         # Too deep for json, or, where the stack is large enough to parse it
         # (Python 3.14 measures it), not an index: an error either way.
         "[" * 100_000 + "]" * 100_000,
+        # Fields have the limits an index gives them. These files are
+        # otherwise consistent, so only that check can catch them.
+        json.dumps({**EMPTY_INDEX_FILE, "fields": [""]}),
+        json.dumps({**EMPTY_INDEX_FILE, "fields": [["body"]]}),  # a list cannot be hashed
+        json.dumps({**EMPTY_INDEX_FILE, "fields": [f"f{n}" for n in range(MAX_FIELDS + 1)]}),
+        # Spelling entries are checked as they are loaded.
+        index_file(spelling={"cat": 1.0}),
+        index_file(spelling={"cat": 0}),
+        index_file(spelling={"w" * (MAX_WORD_LENGTH + 1): 1}),
+        # Python refuses to read an int of more than 4300 digits, with a
+        # ValueError that is not a JSONDecodeError.
+        '{"format": 2, "fields": ' + "1" * 5000 + "}",
     ],
 )
 def test_load_rejects_bad_files(tmp_path, content):
+    """Every bad file raises the same ValueError, which names the file."""
     path = tmp_path / "bad.json"
     path.write_text(content)
-    with pytest.raises(ValueError, match=r"index file|corrupt"):
+    with pytest.raises(ValueError, match=f"^{re.escape(str(path))} is (corrupt|not a version 2)"):
         InvertedIndex.load(path)
 
 
@@ -820,6 +939,65 @@ def test_load_refuses_a_file_over_the_size_limit(tmp_path, monkeypatch):
         InvertedIndex.load(path)
     monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size)
     assert [hit.doc_id for hit in InvertedIndex.load(path).search("cat")] == ["1"]
+
+
+def test_save_refuses_an_index_that_load_would_refuse(sample_index, tmp_path, monkeypatch):
+    """save() checks the size before it writes, so it never leaves a file
+    that load() refuses, and a file it would have replaced stays as it was."""
+    path = tmp_path / "index.json"
+    sample_index.save(path)
+    size = path.stat().st_size
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size)
+    sample_index.save(path)  # exactly at the limit: saved, and loaded back
+    assert InvertedIndex.load(path).stats() == sample_index.stats()
+    small = make_index("cat")
+    small.save(path)
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size - 1)
+    for target in (path, tmp_path / "new.json"):
+        with pytest.raises(ValueError, match=f"larger than the {size - 1} that load"):
+            sample_index.save(target)
+    assert InvertedIndex.load(path).stats() == small.stats()
+    assert not (tmp_path / "new.json").exists()
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 4096])
+def test_load_reads_the_file_in_chunks_up_to_the_limit(tmp_path, monkeypatch, chunk):
+    """However the file falls into chunks, a file at the limit loads and a
+    file one byte over it is refused."""
+    path = tmp_path / "index.json"
+    path.write_text(index_file())
+    size = path.stat().st_size
+    monkeypatch.setattr("searchengine.index._READ_CHUNK_BYTES", chunk)
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size)
+    assert [hit.doc_id for hit in InvertedIndex.load(path).search("cat")] == ["1"]
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", size - 1)
+    with pytest.raises(ValueError, match=f"larger than {size - 1} bytes"):
+        InvertedIndex.load(path)
+
+
+@pytest.mark.skipif(not Path("/dev/zero").exists(), reason="needs /dev/zero")
+def test_load_stops_reading_an_endless_file(monkeypatch):
+    monkeypatch.setattr("searchengine.index.MAX_INDEX_BYTES", 10_000)
+    with pytest.raises(ValueError, match="larger than 10000 bytes"):
+        InvertedIndex.load("/dev/zero")
+
+
+def test_loading_a_small_file_takes_little_memory(tmp_path):
+    """Reading the file must not reserve room for the largest file allowed:
+    that alone fails with MemoryError where memory is limited."""
+    path = tmp_path / "index.json"
+    path.write_text(index_file())
+    started_here = not tracemalloc.is_tracing()
+    if started_here:
+        tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        InvertedIndex.load(path)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if started_here:
+            tracemalloc.stop()
+    assert peak < MAX_INDEX_BYTES // 100
 
 
 def test_stats(sample_index):
