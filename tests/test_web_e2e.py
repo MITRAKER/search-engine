@@ -390,6 +390,15 @@ def test_a_link_past_the_last_page_shows_the_last_page_in_its_place(page):
     expect(page).to_have_url(re.compile(r"/$"))
 
 
+def test_what_is_typed_while_a_link_past_the_last_page_loads_stays(page, answers):
+    with answers.held("/api/search", q="search", page="5"):
+        with page.expect_request(lambda request: "/api/search?q=search&" in request.url):
+            page.goto("/?q=search&page=5")
+        box(page).fill("bm2")  # before the answer has come
+    expect(page.locator("#page-number")).to_have_text("Page 2 of 2")
+    expect(box(page)).to_have_value("bm2")
+
+
 def test_back_and_forward_go_through_the_searches(page):
     search(page, "inverted index")
     expect(hits(page)).to_have_count(6)

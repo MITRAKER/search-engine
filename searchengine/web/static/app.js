@@ -299,10 +299,14 @@ async function showResults(state) {
     return;
   }
   // A link to a page past the last one, made before the documents changed,
-  // say: the last page takes its place, in the history too.
+  // say: the last page takes its place, in the history too. Only the results
+  // are drawn again, not the form: what was typed while they came stays.
   const pages = pageCount(result.total);
   if (state.page > pages && pages > 0) {
-    go({ ...state, page: pages }, true);
+    const last = { ...state, page: pages };
+    writeState(last, true);
+    shownSearch = window.location.search;
+    await showResults(last);
     return;
   }
   const shown = { 0: "No results", 1: "1 result" }[result.total] || `${result.total} results`;
