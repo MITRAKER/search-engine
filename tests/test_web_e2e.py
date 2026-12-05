@@ -875,6 +875,23 @@ def test_the_usual_words_that_explain_a_score_stay_whole_on_a_phone_screen(page)
     assert lines(word) == 1
 
 
+# A phone held sideways: one column still, but wider than the 480 pixels of
+# the phone rule, so the table that explains a score keeps its words whole.
+SIDEWAYS = {"width": 520, "height": 360}
+
+
+def test_a_word_that_fits_explains_a_score_whole_on_a_phone_held_sideways(page):
+    page.set_viewport_size(SIDEWAYS)
+    search(page, "triphenylmethylaminomethyl")
+    first = hits(page).first
+    first.get_by_text("Why this score?").click()
+    word = first.locator(".explanation td:first-child")
+    expect(word).to_have_text("triphenylmethylaminomethyl")
+    assert lines(word) == 1  # the headings of the numbers wrap instead
+    assert fits(first.locator(".explanation"))
+    assert fits_the_screen(page)
+
+
 def test_long_words_in_the_comparison_break_on_a_phone_screen(open_page, two_engines):
     page = open_page(two_engines)
     page.set_viewport_size(PHONE)

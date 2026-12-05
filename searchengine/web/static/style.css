@@ -389,10 +389,11 @@ button.link:hover {
    the snippets and the document's text (whose rule is further down):
    titles (in the results, the suggestions, the comparison and the dialog),
    categories, ids, the word that "Did you mean" offers, the status line,
-   which repeats the chosen category, and "Why this score?", whose table
-   lists the query's words and whose lines from Elasticsearch name them. A
-   word wider than its box, such as a chemical name, breaks rather than
-   running out of the box, where it would widen the page or hide its end. */
+   which repeats the chosen category, and the lines in which Elasticsearch
+   explains a score. A word wider than its box, such as a chemical name,
+   breaks rather than running out of the box, where it would widen the page
+   or hide its end. The table in which our engine explains a score has a
+   rule of its own, for phones, further down. */
 .hit-title,
 .facet,
 .meta,
@@ -401,7 +402,6 @@ button.link:hover {
 .completions [role="option"],
 .status,
 .did-you-mean,
-.explanation td:first-child,
 .explanation pre {
   overflow-wrap: anywhere;
 }
@@ -635,13 +635,18 @@ a {
 }
 
 /* On a phone held upright, the table that explains a score is wider than
-   its card, so the browser narrows its columns. A column whose words may
-   break would give way first, and even a short word, such as "invert",
-   would break. So the column of words takes all the room that the columns
-   of numbers leave: a word there breaks only when it cannot fit. */
+   its card, so its words must break. But the browser narrows a column whose
+   words may break first, and even a short word, such as "invert", would
+   break. So the column of words also takes all the room that the columns of
+   numbers leave: a word there breaks only when it cannot fit. Wider screens
+   keep the table as it was, its words whole: there, a column that may break
+   would split words that fit, and a column that takes all the room would
+   squeeze the headings. A word too long even for a wide card scrolls inside
+   the table's box, which never widens the page. */
 @media (max-width: 480px) {
   .explanation td:first-child {
     width: 100%;
+    overflow-wrap: anywhere;
   }
 }
 

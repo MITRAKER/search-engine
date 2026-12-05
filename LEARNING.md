@@ -1409,12 +1409,15 @@ build step, so what you read in `static/` is what runs.
   hiding its end (`overflow-wrap: anywhere`). That holds in every place
   that shows words from the documents, the URL or the query: titles,
   snippets, categories, ids, the status line, "Did you mean", the
-  suggestions, the comparison, the document's dialog and "Why this score?".
-  On a phone, the table that explains a score gives its column of words all
-  the room its numbers leave, so a word there breaks only when it cannot
-  fit. A dark theme follows the system's (`prefers-color-scheme`), and
-  there is no animation for people who ask for less motion
-  (`prefers-reduced-motion`).
+  suggestions, the comparison, the document's dialog and Elasticsearch's
+  lines in "Why this score?". Our engine's table in "Why this score?"
+  breaks its words only on a phone held upright (480 pixels wide or less),
+  where it also gives its column of words all the room its numbers leave,
+  so a word there breaks only when it cannot fit. On wider screens its
+  words stay whole, and the rare word too long for the card scrolls inside
+  the table's box, which never widens the page. A dark theme follows the
+  system's (`prefers-color-scheme`), and there is no animation for people
+  who ask for less motion (`prefers-reduced-motion`).
 - **Compare the engines**: both rankings side by side, the places where they
   differ highlighted, and each score in the fewest digits that tell 32-bit
   floats apart, so equal means bit for bit. The digits are the ones
