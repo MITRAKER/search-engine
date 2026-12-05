@@ -83,11 +83,11 @@ print(engine.suggest("elastisearch rankng"))  # elasticsearch ranking
 print(engine.autocomplete("inverted ind"))  # ['Inverted index']
 ```
 
-### Elasticsearch demo
+### Demo
 
 [Watch the 26-second screen recording](docs/search-engine-demo.mp4) to see the
 same query on both engines, title autocomplete, category filtering, and the
-SciFact benchmark results.
+SciFact benchmark results. These are its commands:
 
 ```bash
 docker compose up -d --wait
@@ -96,9 +96,10 @@ searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"
 searchengine --es-url http://127.0.0.1:9200 --category indexing "index"
 ```
 
-The CLI indexes the selected JSON Lines file in a temporary index for each run.
-For repeated requests, use `ElasticsearchIndex` from `searchengine.elasticsearch`
-and add the corpus once. The bundled Compose service is for loopback development.
+`--es-url` picks the Elasticsearch to use, like `--engine es` with `$ES_URL`.
+The first run creates the `searchengine` index and fills it from `--data`;
+later runs reuse it, and `--reindex` rebuilds it. The bundled Compose service
+is for development on your own machine: it listens on localhost only.
 
 Both engines reached **0.6860 nDCG@10** and **0.8164 Recall@10** across 300
 judged SciFact queries. Median latency on the benchmark machine was **42.88 ms**
@@ -148,7 +149,6 @@ searchengine/
   index.py       inverted index, BM25F and TF-IDF search, phrases, explain
   scoring.py     the ranking formulas
   spelling.py    edit distance and typo correction
-  elasticsearch.py  Elasticsearch index, search, autocomplete, and facets
   datasets.py    JSON Lines and SciFact loaders
   es_dsl.py      Elasticsearch settings and queries, built as plain data
   es_engine.py   the same engine on Elasticsearch

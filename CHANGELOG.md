@@ -32,7 +32,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     search, and Elasticsearch's `_explain`.
   - Every request is built as plain data by `searchengine.es_dsl`, so it can
     be tested without a server.
-- `searchengine --engine es`, with `--index`, `--reindex` and `--category`.
+- `searchengine --engine es`, with `--index`, `--reindex`, `--category` and
+  `--autocomplete`. `--es-url URL` chooses Elasticsearch at that URL (or
+  `$ES_URL`), so the commands of the demo video run as they are.
   It checks the query, and with `--reindex` every document of the data file,
   before it touches the index: also for field names and categories that
   Elasticsearch would refuse, text that UTF-8 cannot encode, and documents
@@ -47,6 +49,12 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `LEARNING.md` chapter 4: the same engine on Elasticsearch.
 
 ### Changed
+
+- The second Elasticsearch backend that came with #10
+  (`searchengine.elasticsearch`) is replaced by `searchengine.es_engine`: one
+  backend, the one with exact scores and the index checks above. The SciFact
+  benchmark script from #10 now runs on it, and its recorded results, the
+  demo video and its commands stay.
 
 - BM25 scores (with `lucene_norms`, the default) are computed the way Lucene
   computes them: in 32-bit floats, rounded after every step. They now equal

@@ -26,6 +26,7 @@ from .analyzer import tokenize
 from .es_dsl import (
     ANALYZER,
     FACET_FIELD,
+    MAX_AUTOCOMPLETE,
     MAX_CATEGORY_LENGTH,
     SPELLING_FIELD,
     apply_suggestions,
@@ -51,7 +52,6 @@ from .index import (
 from .scoring import DEFAULT_B, DEFAULT_K1
 
 DEFAULT_INDEX: Final = "searchengine"
-MAX_AUTOCOMPLETE: Final = 20
 MAX_ANALYZE_LENGTH: Final = 10_000  # characters; Elasticsearch stops _analyze at 10,000 tokens
 # The largest document, as JSON in UTF-8. A line of load_jsonl may be 10 MB
 # (datasets.MAX_LINE_BYTES), a little less.

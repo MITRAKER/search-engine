@@ -11,14 +11,24 @@ from math import ceil, log2
 from pathlib import Path
 from statistics import mean, median
 from time import perf_counter
-from typing import Any, Final
+from typing import Any, Final, Protocol
+from uuid import uuid4
 
-from searchengine import Hit, InvertedIndex
+from elasticsearch import Elasticsearch
+
+from searchengine import InvertedIndex
 from searchengine.datasets import load_jsonl
-from searchengine.elasticsearch import DEFAULT_ES_URL, ElasticsearchIndex
+from searchengine.es_engine import ElasticsearchEngine, default_url
 
 K: Final = 10
 WARMUP: Final = 20
+
+
+class Ranked(Protocol):
+    """One result, from either engine: only its document id counts here."""
+
+    @property
+    def doc_id(self) -> str: ...
 
 
 def load_test_cases(root: Path) -> list[tuple[str, dict[str, int]]]:
@@ -32,7 +42,7 @@ def load_test_cases(root: Path) -> list[tuple[str, dict[str, int]]]:
     return [(queries[query_id], labels) for query_id, labels in sorted(qrels.items())]
 
 
-def retrieval_metrics(hits: Sequence[Hit], labels: Mapping[str, int]) -> tuple[float, float]:
+def retrieval_metrics(hits: Sequence[Ranked], labels: Mapping[str, int]) -> tuple[float, float]:
     """Return nDCG@10 and Recall@10 for one query with positive judgments."""
     ideal = sorted((grade for grade in labels.values() if grade > 0), reverse=True)
     if not ideal:
@@ -44,7 +54,7 @@ def retrieval_metrics(hits: Sequence[Hit], labels: Mapping[str, int]) -> tuple[f
 
 
 def measure(
-    search: Callable[[str], list[Hit]], cases: Sequence[tuple[str, dict[str, int]]]
+    search: Callable[[str], Sequence[Ranked]], cases: Sequence[tuple[str, dict[str, int]]]
 ) -> dict[str, float]:
     for query, _ in cases[:WARMUP]:
         search(query)
@@ -67,7 +77,12 @@ def measure(
     }
 
 
-def run(root: Path, url: str) -> dict[str, Any]:
+def run(root: Path, url: str, *, client: Elasticsearch | None = None) -> dict[str, Any]:
+    """Index SciFact in both engines, then time and score every judged query.
+
+    Elasticsearch gets a new index of its own, deleted at the end, so the
+    benchmark never touches an index that is already there.
+    """
     docs = [
         {"id": str(doc["_id"]), "title": doc["title"], "body": doc["text"]}
         for doc in load_jsonl(root / "corpus.jsonl")
@@ -75,10 +90,13 @@ def run(root: Path, url: str) -> dict[str, Any]:
     cases = load_test_cases(root)
     if not docs:
         raise ValueError("SciFact corpus is empty")
-    with ElasticsearchIndex.temporary(url) as elasticsearch:
-        version = elasticsearch.version()
+    client = Elasticsearch(url) if client is None else client
+    elasticsearch = ElasticsearchEngine(client, index=f"scifact-benchmark-{uuid4().hex}")
+    elasticsearch.create_index()
+    try:
+        version = str(client.info().body["version"]["number"])
         start = perf_counter()
-        elasticsearch.add_many(docs)
+        elasticsearch.index_documents(docs)
         es_index_time = perf_counter() - start
         start = perf_counter()
         scratch = InvertedIndex()
@@ -86,6 +104,8 @@ def run(root: Path, url: str) -> dict[str, Any]:
         scratch_index_time = perf_counter() - start
         es_scores = measure(lambda query: elasticsearch.search(query, k=K).hits, cases)
         scratch_scores = measure(lambda query: scratch.search(query, k=K), cases)
+    finally:
+        elasticsearch.delete_index()
     return {
         "dataset": "BEIR SciFact test",
         "documents": len(docs),
@@ -99,12 +119,13 @@ def run(root: Path, url: str) -> dict[str, Any]:
     }
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, es_client: Elasticsearch | None = None) -> int:
+    """``es_client`` lets tests pass a stand-in for the Elasticsearch client."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", type=Path, help="extracted BEIR SciFact directory")
-    parser.add_argument("--es-url", default=DEFAULT_ES_URL)
+    parser.add_argument("--es-url", default=default_url(), help="default: $ES_URL or localhost")
     args = parser.parse_args(argv)
-    print(json.dumps(run(args.dataset, args.es_url), indent=2))
+    print(json.dumps(run(args.dataset, args.es_url, client=es_client), indent=2))
     return 0
 
 
