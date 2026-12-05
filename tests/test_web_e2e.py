@@ -364,6 +364,15 @@ def test_results_come_ten_to_a_page(page):
     expect(page.get_by_role("button", name="Next")).to_be_disabled()
 
 
+def test_a_link_past_the_last_page_shows_the_last_page_in_its_place(page):
+    page.goto("/?q=search&page=5")  # 12 results: 2 pages
+    expect(page.locator("#page-number")).to_have_text("Page 2 of 2")
+    expect(hits(page)).to_have_count(2)
+    expect(page).to_have_url(re.compile(r"/\?q=search&page=2$"))
+    page.go_back()  # to the page before the link: the link's entry is gone
+    expect(page).to_have_url(re.compile(r"/$"))
+
+
 def test_back_and_forward_go_through_the_searches(page):
     search(page, "inverted index")
     expect(hits(page)).to_have_count(6)

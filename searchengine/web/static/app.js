@@ -252,8 +252,13 @@ function drawHit(state, hit) {
   return item;
 }
 
+// The number of pages of results: the API pages through the best 1,000.
+function pageCount(total) {
+  return Math.ceil(Math.min(total, 1000) / PAGE_SIZE);
+}
+
 function drawPager(state, total) {
-  const pages = Math.ceil(Math.min(total, 1000) / PAGE_SIZE);
+  const pages = pageCount(total);
   const pager = $("pager");
   pager.hidden = pages <= 1;
   $("page-number").textContent = `Page ${state.page} of ${pages}`;
@@ -290,6 +295,13 @@ async function showResults(state) {
       $("results-view").hidden = true;
       $("did-you-mean").hidden = true;
     }
+    return;
+  }
+  // A link to a page past the last one, made before the documents changed,
+  // say: the last page takes its place, in the history too.
+  const pages = pageCount(result.total);
+  if (state.page > pages && pages > 0) {
+    go({ ...state, page: pages }, true);
     return;
   }
   const shown = { 0: "No results", 1: "1 result" }[result.total] || `${result.total} results`;
