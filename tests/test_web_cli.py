@@ -172,6 +172,10 @@ def test_a_bad_data_file_is_a_one_line_error(served, capsys, tmp_path):
         ["--data", "a", "--scifact", "b"],
         ["--es-url", "ftp://host"],
         ["--es-url", "http://user:secret@host:9200"],  # a password would show in `ps`
+        # Wildcards that Starlette refuses only on the first request, failing them all.
+        ["--allowed-host", "*example.com"],
+        ["--allowed-host", "search*"],
+        ["--allowed-host", "**.example.com"],
     ],
 )
 def test_bad_arguments_are_refused(served, argv):
@@ -227,6 +231,13 @@ def test_the_allowed_hosts_reach_the_app(served):
     other = TestClient(call["app"], base_url="http://elsewhere.example")
     assert other.get("/api/health").status_code == 400
     named = TestClient(call["app"], base_url="http://search.example")
+    assert named.get("/api/health").status_code == 200
+
+
+def test_an_allowed_wildcard_names_every_subdomain(served):
+    assert main(["--allowed-host", "*.example.com"]) == 0
+    [call] = served.calls
+    named = TestClient(call["app"], base_url="http://search.example.com")
     assert named.get("/api/health").status_code == 200
 
 

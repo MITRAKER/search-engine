@@ -97,6 +97,20 @@ def page_url(host: str, port: int) -> str:
     return f"http://{name}:{port}"
 
 
+def _check_allowed_host(parser: argparse.ArgumentParser, name: str) -> None:
+    """Refuse a wildcard that Starlette's TrustedHostMiddleware would refuse.
+
+    Its rule: a "*" may only come first, followed by a dot (*.example.com),
+    or stand alone, for any name. Starlette checks it only when the first
+    request builds the app, so a bad pattern would start the server and
+    then fail every request with a 500. Under ``python -O``, which drops
+    that check, "*example.com" would even accept evilexample.com.
+    """
+    wildcard = name.startswith("*") and name != "*"
+    if "*" in name[1:] or (wildcard and not name.startswith("*.")):
+        parser.error(f"--allowed-host wildcards must be like '*.example.com', not {name!r}")
+
+
 def _documents(args: argparse.Namespace) -> list[dict[str, Any]]:
     if args.scifact is not None:
         return list(load_scifact_corpus(args.scifact / "corpus.jsonl"))
@@ -166,6 +180,8 @@ def main(argv: Sequence[str] | None = None, *, es_client: Elasticsearch | None =
         args.es = True
     if not args.es and (args.index is not None or args.reindex):
         parser.error("--index and --reindex need --es")
+    for name in args.allowed_host:
+        _check_allowed_host(parser, name)
     try:
         app = build_app(args, es_client)
     except ImportError:
