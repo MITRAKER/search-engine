@@ -302,14 +302,19 @@ def test_a_document_opens_whatever_its_id(page):
 
 
 def test_a_documents_markup_is_shown_as_text_and_never_runs(page):
-    search(page, "hostile")
+    box(page).press_sequentially("hostile")
+    suggestions = page.get_by_role("listbox", name="Titles")
+    expect(suggestions.get_by_role("option")).to_have_text([HOSTILE["title"]])
+    expect(suggestions.locator("img, b, i, script")).to_have_count(0)
+    box(page).press("Enter")
     hit = hits(page).first
     expect(hit.locator(".hit-title")).to_have_text(re.compile(r"^<img src=x onerror="))
     expect(hit.locator(".category")).to_have_text("<i>tests</i>")
-    expect(page.locator("#hits img, #hits b, #hits i, #hits script")).to_have_count(0)
+    expect(page.locator(".facet", has_text="<i>tests</i>")).to_be_visible()
     hit.locator(".open-document").click()
     expect(page.locator("#document-text")).to_contain_text("<script>document.title")
-    expect(page.locator("#document script")).to_have_count(0)
+    # Wherever the page shows the document's text: results, categories, the dialog.
+    expect(page.locator(":is(main, #document) :is(img, b, i, script)")).to_have_count(0)
     expect(page).to_have_title("Search engine")
 
 

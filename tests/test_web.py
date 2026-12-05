@@ -401,8 +401,13 @@ def test_the_page_and_its_files(client):
     assert client.head("/").status_code == 200
     script = client.get("/static/app.js")
     assert script.headers["content-type"].startswith("text/javascript")
-    # The safety rule at the script's top: no text from the server ever becomes HTML.
-    assert not re.search(r"(inner|outer)HTML\s*=|insertAdjacentHTML|document\.write", script.text)
+    # The safety rule at the script's top: no text from the server ever becomes
+    # HTML. These are the ways a script can turn a string into markup.
+    html_sinks = (
+        r"\b(inner|outer)HTML\s*\+?=|insertAdjacentHTML|document\.write|createContextualFragment"
+        r"|setHTMLUnsafe|parseHTMLUnsafe|DOMParser|srcdoc"
+    )
+    assert not re.search(html_sinks, script.text)
     assert client.get("/static/style.css").status_code == 200
     assert client.get("/static/favicon.svg").status_code == 200
 

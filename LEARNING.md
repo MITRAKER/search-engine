@@ -1411,8 +1411,13 @@ A search page shows text from documents, and any document may hold
 1. **No text ever becomes HTML.** The script puts text into the page with
    `textContent` and `createTextNode`, never `innerHTML`. A document's
    `<img src=x onerror=...>` is shown as those characters. A test reads the
-   script and fails if it ever assigns `innerHTML` or `outerHTML`, or calls
-   `insertAdjacentHTML` or `document.write`.
+   script and fails if it uses any of the ways to turn a string into markup:
+   setting or adding to `innerHTML` or `outerHTML` (`=` or `+=`),
+   `insertAdjacentHTML`, `document.write`, `createContextualFragment`,
+   `setHTMLUnsafe`, `parseHTMLUnsafe`, `DOMParser`, or an iframe's `srcdoc`.
+   A browser test searches for a document full of markup, and checks that
+   none of it became an element: not in the suggestions, the results, the
+   categories or the document's dialog.
 2. **A strict Content-Security-Policy**: `script-src 'self'` and no
    `'unsafe-inline'`, so even injected markup could not run a script; the
    browser refuses it. Scripts, styles and images come only from this server,
