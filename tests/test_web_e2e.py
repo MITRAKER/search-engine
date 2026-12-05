@@ -651,6 +651,18 @@ def test_escape_stops_the_lookup_before_the_list_opens(page):
     assert lookup_of("inve")(lookup.value)  # the next lookup is for what was typed next
 
 
+def test_escape_stops_the_lookup_on_its_way_before_the_list_opens(page, answers):
+    stop_the_clock(page)
+    with answers.held("/api/autocomplete", prefix="inv"):
+        with page.expect_request(lookup_of("inv")):
+            box(page).press_sequentially("inv")
+            page.clock.run_for(TYPING_PAUSE_MS)  # the lookup starts; the list opens with its answer
+        with page.expect_event("requestfailed", lookup_of("inv")):
+            # Escape as a browser that keeps the box's words sends it.
+            box(page).dispatch_event("keydown", {"key": "Escape"})
+    expect(page.get_by_role("listbox", name="Titles")).to_be_hidden()
+
+
 def test_emptying_the_box_stops_the_lookup_at_once(page, answers):
     stop_the_clock(page)  # a pause after typing ends only when the test says
     with answers.held("/api/autocomplete", prefix="inv"):
