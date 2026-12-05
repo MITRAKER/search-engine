@@ -86,6 +86,28 @@ print(engine.suggest("elastisearch rankng"))  # elasticsearch ranking
 print(engine.autocomplete("inverted ind"))  # ['Inverted index']
 ```
 
+### Demo
+
+[Watch the 26-second screen recording](docs/search-engine-demo.mp4) to see the
+same query on both engines, title autocomplete, category filtering, and the
+SciFact benchmark results. These are its commands:
+
+```bash
+docker compose up -d --wait
+searchengine --es-url http://127.0.0.1:9200 "inverted index" -k 3
+searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"
+searchengine --es-url http://127.0.0.1:9200 --category indexing "index"
+```
+
+`--es-url` picks the Elasticsearch to use, like `--engine es` with `$ES_URL`.
+The first run creates the `searchengine` index and fills it from `--data`;
+later runs reuse it, and `--reindex` rebuilds it. The bundled Compose service
+is for development on your own machine: it listens on localhost only.
+
+The benchmark table in the video is a first run on a Windows laptop
+([its report](docs/scifact-benchmark.md)). [Results on SciFact](#results-on-scifact)
+below has the full benchmark, which both runs agree with on quality.
+
 ### Benchmark
 
 ```bash

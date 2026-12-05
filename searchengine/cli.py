@@ -6,6 +6,7 @@ searchengine --ranker tfidf '"search engine"'
 searchengine --explain "bm25 ranking"
 searchengine --engine es "inverted index"          # Elasticsearch: docker compose up -d --wait
 searchengine --engine es --category indexing "index"
+searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"
 """
 
 from __future__ import annotations
@@ -15,9 +16,10 @@ import html
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from .datasets import SAMPLE, load_jsonl
-from .es_dsl import explanation_lines
+from .es_dsl import MAX_AUTOCOMPLETE, autocomplete_query, explanation_lines
 from .index import MAX_RESULTS, InvertedIndex, SearchOptions
 
 if TYPE_CHECKING:
@@ -35,8 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--engine",
         choices=["scratch", "es"],
-        default="scratch",
-        help="scratch (default), or es: Elasticsearch at $ES_URL (default http://localhost:9200)",
+        help="scratch (the default), or es: Elasticsearch at --es-url",
     )
     parser.add_argument(
         "--data",
@@ -49,10 +50,50 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--explain", action="store_true", help="show why each result scored")
     parser.add_argument("-k", type=int, default=5, help="number of results (default 5)")
     es = parser.add_argument_group("Elasticsearch only")
+    es.add_argument(
+        "--es-url",
+        help="where Elasticsearch runs, implies --engine es "
+        "(default: $ES_URL, else http://localhost:9200)",
+    )
     es.add_argument("--index", help="index name (default: searchengine)")
     es.add_argument("--reindex", action="store_true", help="rebuild the index from --data")
     es.add_argument("--category", help="only show results in this category")
+    es.add_argument(
+        "--autocomplete", action="store_true", help="suggest titles for what is typed so far"
+    )
     return parser
+
+
+def _check_es_url(parser: argparse.ArgumentParser, url: str) -> None:
+    """Refuse a URL that is not plain http(s)://host[:port][/path].
+
+    Credentials in a URL would show in the process list and the shell history.
+    """
+    try:
+        parts = urlsplit(url)
+        port_ok = parts.port is None or parts.port > 0  # parts.port checks the range
+    except ValueError:
+        port_ok = False
+    if parts.scheme not in ("http", "https") or not parts.hostname or not port_ok:
+        parser.error(f"--es-url must be an http:// or https:// URL, not {url!r}")
+    if parts.username is not None or parts.query or parts.fragment:
+        parser.error("--es-url must not hold a user name, a password, a query or a fragment")
+
+
+def _check_es_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Choose the engine, and refuse Elasticsearch options without it."""
+    if args.engine is None:
+        args.engine = "scratch" if args.es_url is None else "es"
+    es_only = (args.es_url, args.index, args.category)
+    used = args.reindex or args.autocomplete or any(arg is not None for arg in es_only)
+    if args.engine == "scratch" and used:
+        parser.error("--es-url, --index, --reindex, --category and --autocomplete need --engine es")
+    if args.es_url is not None:
+        _check_es_url(parser, args.es_url)
+    if args.autocomplete and (args.category is not None or args.explain or args.fuzzy):
+        parser.error("--autocomplete cannot be used with --category, --explain or --fuzzy")
+    if args.autocomplete and args.k > MAX_AUTOCOMPLETE:
+        parser.error(f"-k must be between 1 and {MAX_AUTOCOMPLETE} with --autocomplete")
 
 
 def main(argv: Sequence[str] | None = None, *, es_client: Elasticsearch | None = None) -> int:
@@ -64,9 +105,7 @@ def main(argv: Sequence[str] | None = None, *, es_client: Elasticsearch | None =
     args = parser.parse_args(argv)
     if not 1 <= args.k <= MAX_RESULTS:
         parser.error(f"-k must be between 1 and {MAX_RESULTS}")
-    es_only = (args.index, args.category)
-    if args.engine == "scratch" and (args.reindex or any(arg is not None for arg in es_only)):
-        parser.error("--index, --reindex and --category need --engine es")
+    _check_es_arguments(parser, args)
     options = SearchOptions(ranker=args.ranker, mode=args.mode, fuzzy=args.fuzzy)
     try:
         if args.engine == "es":
@@ -97,7 +136,7 @@ def _run_scratch(args: argparse.Namespace, options: SearchOptions) -> None:
         print(f"{rank}. [{hit.score:6.3f}] {hit.title}  (id={hit.doc_id})")
         if args.explain:
             for part in index.explain(args.query, hit.doc_id, options=options):
-                terms = " ".join(part.terms)
+                terms = " ".join(part.terms) + (f" x{part.boost}" if part.boost > 1 else "")
                 print(f"      {terms:<24} idf={part.idf:.3f}  tf={part.tf:g}  -> {part.score:.3f}")
 
 
@@ -110,6 +149,7 @@ def _run_elasticsearch(
         from elastic_transport import ConnectionError as TransportConnectionError  # noqa: PLC0415
         from elastic_transport import TransportError  # noqa: PLC0415
         from elasticsearch import ApiError  # noqa: PLC0415
+        from elasticsearch import Elasticsearch as Client  # noqa: PLC0415
 
         from . import es_engine  # noqa: PLC0415
     except ImportError:
@@ -119,24 +159,14 @@ def _run_elasticsearch(
             file=sys.stderr,
         )
         return 1
+    url = es_engine.default_url() if args.es_url is None else args.es_url
+    if client is None:
+        client = Client(url)
     index = es_engine.DEFAULT_INDEX if args.index is None else args.index
     engine = es_engine.ElasticsearchEngine(client, index=index)
     try:
-        # Check the query, and with --reindex every document, before the index
-        # is touched: a typo must not cost the index that is there. The check
-        # covers what Elasticsearch would refuse, as far as we can know it
-        # beforehand (see check_documents). What only the server knows, such
-        # as a full disk, a read-only block, a timeout or a lower
-        # http.max_content_length, can still fail the load after the old index
-        # is deleted. A production system would load a new index, move an
-        # alias to it, and only then delete the old index.
-        engine.search_body(args.query, k=args.k, options=options, category=args.category)
-        documents = engine.check_documents(load_jsonl(args.data)) if args.reindex else None
-        if engine.create_index(recreate=args.reindex):
-            _fill(engine, load_jsonl(args.data) if documents is None else documents)
-        _print_es_results(engine, args, options)
+        _use_elasticsearch(engine, args, options)
     except TransportConnectionError:
-        url = es_engine.default_url()
         print(
             f"searchengine: error: cannot reach Elasticsearch at {url}. "
             "Start it with: docker compose up -d --wait",
@@ -148,6 +178,32 @@ def _run_elasticsearch(
         print(f"searchengine: error: Elasticsearch: {error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _use_elasticsearch(
+    engine: ElasticsearchEngine, args: argparse.Namespace, options: SearchOptions
+) -> None:
+    """Check the query, create and fill the index if needed, then search or complete."""
+    # Check the query, and with --reindex every document, before the index
+    # is touched: a typo must not cost the index that is there. The check
+    # covers what Elasticsearch would refuse, as far as we can know it
+    # beforehand (see check_documents). What only the server knows, such
+    # as a full disk, a read-only block, a timeout or a lower
+    # http.max_content_length, can still fail the load after the old index
+    # is deleted. A production system would load a new index, move an
+    # alias to it, and only then delete the old index.
+    if args.autocomplete:
+        autocomplete_query(args.query)  # checks the prefix
+    else:
+        engine.search_body(args.query, k=args.k, options=options, category=args.category)
+    documents = engine.check_documents(load_jsonl(args.data)) if args.reindex else None
+    if engine.create_index(recreate=args.reindex):
+        _fill(engine, load_jsonl(args.data) if documents is None else documents)
+    if args.autocomplete:
+        for title in engine.autocomplete(args.query, k=args.k):
+            print(title)
+    else:
+        _print_es_results(engine, args, options)
 
 
 def _fill(engine: ElasticsearchEngine, documents: Iterable[Mapping[str, Any]]) -> None:
@@ -181,7 +237,8 @@ def _print_es_results(
             for line in explanation_lines(explanation["explanation"]):
                 print(f"      {line}")
     facets = ", ".join(f"{name} ({count})" for name, count in result.facets.items())
-    print(f"\n{result.total} matches in {result.took_ms} ms. Categories: {facets or 'none'}")
+    matches = "1 match" if result.total == 1 else f"{result.total} matches"
+    print(f"\n{matches} in {result.took_ms} ms. Categories: {facets or 'none'}")
 
 
 if __name__ == "__main__":

@@ -51,6 +51,7 @@ MAX_FACETS: Final = 50
 MAX_CATEGORY_LENGTH: Final = 256  # characters
 MAX_EXPLAIN_LINES: Final = 200
 MAX_PREFIX_LENGTH: Final = 256  # characters, for autocomplete
+MAX_AUTOCOMPLETE: Final = 20  # titles, at most, for one prefix
 HIGHLIGHT_TAGS: Final = ("<mark>", "</mark>")
 # Elasticsearch refuses to highlight past index.highlight.max_analyzed_offset
 # (1,000,000 characters) and fails the whole search, unless the request sets a

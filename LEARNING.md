@@ -264,11 +264,31 @@ Elasticsearch's, and documents with nearly equal scores could swap places.
 (TF-IDF, and BM25 with `lucene_norms=False`, do not try to match Lucene: they
 are computed in 64-bit floats and rounded to 32 bits at the end.)
 
+**A repeated word counts once, with a boost.** "index index index" (or
+"indexed indexing index": all three stem to `index`) is not three clauses in
+Lucene. Its `BooleanQuery` merges equal clauses into one and sets the boost
+to how many there were, so the weight is 3 * 2.2 * idf, with 3 * 2.2 rounded
+to 32 bits first: `_explain` shows "boost 6.6000004". Adding up three copies
+of the 2.2 score instead lands one 32-bit step away for most documents, so
+our engine merges the clauses too (`Clause.boost`, and `boost` in
+`explain()`). With 2 or 4 copies both ways agree: doubling a binary float is
+exact, tripling is not.
+
+**Parameters are read as text.** Elasticsearch gets k1 = 1.2 as the text
+"1.2", and Java rounds the text to 32 bits in one step. Python's float32()
+rounds the 64-bit float 1.2 instead, so the text is rounded twice. That gives
+the same answer except for a 64-bit float exactly halfway between two 32-bit
+floats, such as 1 + 2**-24: its text, 1.0000000596046448, is a hair above
+halfway, so Java rounds it up, while the halfway float itself rounds to the
+even neighbour, down. This is called double rounding. `_from_text32` in
+`scoring.py` reads k1, b and the field weights the way Java reads their text.
+
 **Tested against Elasticsearch's own scores.** `tests/test_es_parity.py`
-replays 36 queries on 42 documents (from empty to 1,200 words long, five
-field weightings, AND mode and phrases) and compares every score with the one
-Elasticsearch gave, recorded by `scripts/make_parity_golden.py` (the file
-names the version). All 940 scores are equal, bit for bit, and come in the
+replays 42 queries on 42 documents (from empty to 1,200 words long, five
+field weightings, AND mode, phrases and repeated words) and compares every
+score with the one Elasticsearch gave, recorded by
+`scripts/make_parity_golden.py` (the file
+names the version). All 1,168 scores are equal, bit for bit, and come in the
 same order. A second test proves the check can fail: with exact lengths,
 scores move by up to 7%, and the comparison catches it.
 
@@ -368,7 +388,7 @@ searchengine --data missing.jsonl "ranking"   # one-line error, exit status 1
    longer than 40 words?
 7. In `scoring._lucene_bm25`, compute the textbook form
    weight * freq / (freq + 1 / normInverse) instead, still rounding every
-   step, and run `pytest tests/test_es_parity.py`. How many of the 940 scores
+   step, and run `pytest tests/test_es_parity.py`. How many of the 1,168 scores
    change, and by how much?
 
 ---
@@ -490,7 +510,7 @@ New feature: bump minor. Bug fix: bump patch.
 - **Hand calculations**: `test_bm25f_score_matches_hand_calculation` computes
   the expected score on paper, independently of `scoring.py`.
 - **Golden (oracle) tests**: Elasticsearch's stems for 3,107 words, its terms
-  for 19 tricky texts, and its scores for 36 queries.
+  for 19 tricky texts, and its scores for 42 queries.
 - **Reference ports**: `test_scoring.py` ports Lucene's `SmallFloat` line by
   line, and checks our two-line `lucene_length` against it on every length
   up to 5,000 and on random ones up to 2^31.

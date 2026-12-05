@@ -11,6 +11,7 @@ from searchengine import SearchOptions
 from searchengine.datasets import MAX_LINE_BYTES
 from searchengine.es_dsl import (
     ANALYZER,
+    MAX_AUTOCOMPLETE,
     MAX_CATEGORY_LENGTH,
     MAX_PREFIX_LENGTH,
     index_fingerprint,
@@ -21,7 +22,6 @@ from searchengine.es_engine import (
     BULK_CHUNK_BYTES,
     BULK_CHUNK_SIZE,
     MAX_ANALYZE_LENGTH,
-    MAX_AUTOCOMPLETE,
     MAX_DOCUMENT_BYTES,
     ElasticsearchEngine,
     EsRanking,

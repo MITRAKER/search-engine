@@ -39,6 +39,8 @@ QUERIES = [
     "search engine relevance",
     "elasticsearch lucene shard",
     "the of and",
+    "index index index",  # Lucene scores a repeated word once, boosted by 3
+    "indexed indexing index engine",  # three words, one stem
 ]
 WEIGHTINGS = [None, {"body": 1.0}, {"title": 1.0}, {"title": 1.7, "body": 1.3}]
 PHRASES = ['"inverted index"', '"search engine"', '"ranking function"']
@@ -240,6 +242,36 @@ def test_an_int_k1_reuses_an_index_made_with_the_same_float(client):
         assert ElasticsearchEngine(client, index=made.index, k1=1).create_index() is False
     finally:
         made.delete_index()
+
+
+# 64-bit floats exactly halfway between two 32-bit floats. Elasticsearch reads
+# their decimal text, which is a little above halfway (the first two), below
+# it (the third) or exactly on it (the last), and rounds it to 32 bits.
+HALFWAY = [1 + 2**-24, 0.5 + 2**-25, 1 + 3 * 2**-24, 16777217.0]
+
+
+@pytest.mark.parametrize(
+    ("k1", "b", "weights"),
+    [
+        (HALFWAY[0], 0.75, None),
+        (1.2, HALFWAY[1], None),
+        (HALFWAY[2], 0.75, {"title": HALFWAY[2], "body": HALFWAY[0]}),
+        (HALFWAY[3], 0.75, None),
+    ],
+)
+def test_parameters_halfway_between_32_bit_floats_round_as_in_elasticsearch(client, k1, b, weights):
+    engine = ElasticsearchEngine(client, index=f"test-halfway-{os.getpid()}", k1=k1, b=b)
+    engine.create_index(recreate=True)
+    try:
+        engine.index_documents(load_jsonl())
+        scratch = InvertedIndex()
+        scratch.add_many(load_jsonl())
+        options = SearchOptions(k1=k1, b=b)
+        for query in ["search engine ranking", "inverted index"]:
+            ours = scratch.search(query, k=25, options=options, field_weights=weights)
+            compare(ours, engine.search(query, k=25, field_weights=weights).hits)
+    finally:
+        engine.delete_index()
 
 
 def test_the_server_keeps_the_mapping_exactly_as_the_engine_sends_it(scratch_index, client):

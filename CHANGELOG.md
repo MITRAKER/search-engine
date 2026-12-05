@@ -32,7 +32,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     search, and Elasticsearch's `_explain`.
   - Every request is built as plain data by `searchengine.es_dsl`, so it can
     be tested without a server.
-- `searchengine --engine es`, with `--index`, `--reindex` and `--category`.
+- `searchengine --engine es`, with `--index`, `--reindex`, `--category` and
+  `--autocomplete`. `--es-url URL` chooses Elasticsearch at that URL (or
+  `$ES_URL`), so the commands of the demo video run as they are.
   It checks the query, and with `--reindex` every document of the data file,
   before it touches the index: also for field names and categories that
   Elasticsearch would refuse, text that UTF-8 cannot encode, and documents
@@ -81,6 +83,13 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The second Elasticsearch backend that came with #10
+  (`searchengine.elasticsearch`) is replaced by `searchengine.es_engine`: one
+  backend, the one with exact scores and the index checks above. The demo
+  video and its commands stay.
+- The SciFact benchmark script from #10 is replaced by `searchengine-bench`,
+  which measures what it did and more. The script's first run, the one in
+  the demo video, stays in `docs/scifact-benchmark.md`.
 - BM25 scores (with `lucene_norms`, the default) are computed the way Lucene
   computes them: in 32-bit floats, rounded after every step. They now equal
   Elasticsearch's bit for bit, so documents that Elasticsearch scores equally
@@ -89,6 +98,15 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for about a third of the hits, and near ties could sort differently. TF-IDF
   and `lucene_norms=False` are computed in 64-bit floats and rounded to 32
   bits at the end. `explain()` reports the same 32-bit parts.
+- A word that a query repeats ("index index index", or "indexed indexing
+  index": one stem three times) is one clause with a boost of 3, as Lucene
+  merges it, instead of three clauses added up. In 32-bit floats the two
+  differ by one step for most documents; now these scores equal
+  Elasticsearch's too. `explain()` shows the word once, with its `boost`,
+  and the command line shows "index x3".
+- k1, b and field weights are rounded to 32 bits from their decimal text, as
+  Elasticsearch reads them. Rounding the 64-bit float gave another 32-bit
+  float when it lay exactly halfway between two, such as k1 = 1 + 2**-24.
 - BM25 search works out each matching document's length part once per
   query, for all of them at once, so it is faster than before: about 9 ms a
   query on SciFact, where it took 16.
