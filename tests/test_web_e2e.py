@@ -1,10 +1,15 @@
 """The search page in a real browser: Chromium, driven by Playwright.
 
 A real server (uvicorn) runs in a thread, over our engine, the sample data
-and one hostile document. Each test uses the page as a person would, by
-typing, clicking and pressing keys, and checks what it shows. The browser
-enforces the page's Content-Security-Policy, and a test fails if the page
-logs an error, which is how a blocked script or a failed request shows.
+and a few documents built to catch mistakes. Each test uses the page as a
+person would, by typing, clicking and pressing keys, and checks what it
+shows. The browser enforces the page's Content-Security-Policy, and a test
+fails if the page logs an error, which is how a blocked script or a failed
+request shows.
+
+A test can hold back the server's answers to chosen requests, as a slow
+server would, and let them go when it decides. So it sets the order in
+which answers arrive, without ever sleeping a fixed time.
 
 These tests need Playwright's Chromium (python -m playwright install
 chromium), or BROWSER_PATH set to a Chromium binary. Without one they are
@@ -15,16 +20,21 @@ Run only these:  pytest -m e2e
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from urllib.parse import parse_qsl
 
 import pytest
 import uvicorn
 from playwright.sync_api import Browser, ConsoleMessage, Locator, Page, expect, sync_playwright
 from playwright.sync_api import Error as PlaywrightError
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from searchengine import InvertedIndex
 from searchengine.datasets import load_jsonl
@@ -52,14 +62,56 @@ LONG_WORD = {
     "body": "A chemical name, written as one word.",
 }
 STARTUP_SECONDS = 10
+HOLD_SECONDS = 30  # the longest an answer is held, should a test never let it go
 
 
-@pytest.fixture(scope="module")
-def server() -> Iterator[str]:
-    """The app, served on a free port of this machine for the module's tests."""
-    index = InvertedIndex()
-    index.add_many([*load_jsonl(), HOSTILE, DOTS, NO_CATEGORY, LONG_WORD])
-    app = create_app(ScratchBackend(index), allowed_hosts=["127.0.0.1"])
+@dataclass(frozen=True)
+class Hold:
+    """Which answers to hold back, and whether the test has let them go."""
+
+    path: str
+    params: Mapping[str, str]  # query parameters the request must have
+    released: threading.Event = field(default_factory=threading.Event)
+
+    def matches(self, scope: Scope) -> bool:
+        if scope["type"] != "http" or scope["path"] != self.path:
+            return False
+        query = dict(parse_qsl(scope["query_string"].decode()))
+        return all(query.get(name) == value for name, value in self.params.items())
+
+    async def wait(self) -> None:
+        """Wait, without blocking the server, until the test lets the answer go."""
+        await asyncio.to_thread(self.released.wait, HOLD_SECONDS)
+
+
+class HeldAnswers:
+    """The app, with the answers a test chooses held back until it lets them go."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self.holds: tuple[Hold, ...] = ()  # read by the server thread: replaced, never changed
+
+    @contextmanager
+    def held(self, path: str, **params: str) -> Iterator[None]:
+        """Hold back the answers to these requests until the block ends."""
+        hold = Hold(path, params)
+        self.holds = (*self.holds, hold)
+        try:
+            yield
+        finally:
+            self.holds = tuple(other for other in self.holds if other is not hold)
+            hold.released.set()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        hold = next((hold for hold in self.holds if hold.matches(scope)), None)
+        if hold is not None:
+            await hold.wait()
+        await self.app(scope, receive, send)
+
+
+@contextmanager
+def serving(app: ASGIApp) -> Iterator[str]:
+    """Serve the app on a free port of this machine, from a thread."""
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", ws="none")
     running = uvicorn.Server(config)
     thread = threading.Thread(target=running.run, daemon=True)
@@ -70,9 +122,26 @@ def server() -> Iterator[str]:
             pytest.fail("the server did not start")
         time.sleep(0.02)
     port = running.servers[0].sockets[0].getsockname()[1]
-    yield f"http://127.0.0.1:{port}"
-    running.should_exit = True
-    thread.join(timeout=STARTUP_SECONDS)
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        running.should_exit = True
+        thread.join(timeout=STARTUP_SECONDS)
+
+
+@pytest.fixture(scope="module")
+def answers() -> HeldAnswers:
+    """The app over our engine, with the answers a test may hold back."""
+    index = InvertedIndex()
+    index.add_many([*load_jsonl(), HOSTILE, DOTS, NO_CATEGORY, LONG_WORD])
+    return HeldAnswers(create_app(ScratchBackend(index), allowed_hosts=["127.0.0.1"]))
+
+
+@pytest.fixture(scope="module")
+def server(answers: HeldAnswers) -> Iterator[str]:
+    """The app, served on a free port of this machine for the module's tests."""
+    with serving(answers) as url:
+        yield url
 
 
 @pytest.fixture(scope="module")
@@ -224,6 +293,25 @@ def test_back_and_forward_go_through_the_searches(page):
     expect(hits(page)).to_have_count(6)
     page.go_forward()
     expect(box(page)).to_have_value("bm25")
+
+
+def test_back_to_the_start_page_shows_it_again(page):
+    search(page, "inverted index")
+    expect(hits(page)).to_have_count(6)
+    page.go_back()
+    expect(box(page)).to_have_value("")
+    expect(page.get_by_role("heading", name="Search the way search engines do")).to_be_visible()
+    expect(page.locator("#results-view")).to_be_hidden()
+    expect(page.locator("#status")).to_have_text("")
+
+
+def test_back_to_the_start_page_stops_the_search_on_its_way(page, answers):
+    with answers.held("/api/search", q="inverted index"):
+        with page.expect_request(lambda request: "/api/search" in request.url):
+            search(page, "inverted index")
+        with page.expect_event("requestfailed", lambda request: "/api/search" in request.url):
+            page.go_back()  # its answer, let go after this, is never drawn
+    expect(page.locator("#results-view")).to_be_hidden()
 
 
 def test_a_link_to_a_search_opens_it(page):

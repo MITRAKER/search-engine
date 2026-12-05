@@ -541,10 +541,27 @@ async function go(state, replace = false) {
 async function render() {
   const state = readState();
   showState(state);
-  if (!state.q) return;
+  if (!state.q) {
+    showStart();
+    return;
+  }
   $("intro").hidden = true;
   if (state.view === "compare") await showComparison(state);
   else await showResults(state);
+}
+
+// The start page, as when it was opened, also when Back leads to it from a
+// search: nothing of the search stays on screen, and a search still on its
+// way is stopped, so that its answer is never drawn here.
+function showStart() {
+  if (searchController) searchController.abort();
+  // The intro is hidden only after a search: then its status goes too. On
+  // opening, start() may have said that the server cannot be reached.
+  if ($("intro").hidden) showStatus("");
+  $("intro").hidden = false;
+  $("results-view").hidden = true;
+  $("compare-view").hidden = true;
+  $("did-you-mean").hidden = true;
 }
 
 form.addEventListener("submit", (event) => {
