@@ -441,8 +441,9 @@ Python and names the tool that enforces it. The short version:
    limit: text length, token length, query length, results.
 3. **No unbounded memory growth.** Data files are read one line at a time,
    and a line may be at most 10 MB. A saved index is read whole, so its file
-   may be at most 500 MB. Result lists are capped (1,000 hits, 50 spelling
-   candidates).
+   may be at most 500 MB, and `save()` refuses to write a larger one. It is
+   read 1 MiB at a time, so loading a small file takes little memory. Result
+   lists are capped (1,000 hits, 50 spelling candidates).
 4. **Short functions.** At most 60 lines and complexity 10.
 5. **Check for the impossible.** Every public function validates its inputs
    with clear errors; `assert` only guards internal invariants.
@@ -465,9 +466,11 @@ whose test is a true constant; recursion is found by building a **call graph**
 (which function calls which, looking names up the way Python does, so a
 nested helper that calls itself is found) and searching it for cycles. One
 file cannot show everything: a call through an object passed in as an
-argument, or into another module, is left to code review, and the checker's
-docstring says so. Its tests show both sides for each rule: code it must
-catch, and code it must leave alone, because a checker that cries wolf gets
+argument, or into another module, is left to code review. So are calls
+through a decorator that wraps a function, or through a method's other name
+in a class body, which the checker does not follow, and its docstring lists
+all of these. Its tests show both sides for each rule: code it must catch,
+and code it must leave alone, because a checker that cries wolf gets
 switched off. One test runs it on this project's code.
 
 ### 3.3 CI/CD with GitHub Actions
