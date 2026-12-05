@@ -1,0 +1,348 @@
+"""The search page in a real browser: Chromium, driven by Playwright.
+
+A real server (uvicorn) runs in a thread, over our engine, the sample data
+and one hostile document. Each test uses the page as a person would, by
+typing, clicking and pressing keys, and checks what it shows. The browser
+enforces the page's Content-Security-Policy, and a test fails if the page
+logs an error, which is how a blocked script or a failed request shows.
+
+These tests need Playwright's Chromium (python -m playwright install
+chromium), or BROWSER_PATH set to a Chromium binary. Without one they are
+skipped, unless REQUIRE_BROWSER=1 is set, as in CI.
+
+Run only these:  pytest -m e2e
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import threading
+import time
+from collections.abc import Iterator
+
+import pytest
+import uvicorn
+from playwright.sync_api import Browser, ConsoleMessage, Locator, Page, expect, sync_playwright
+from playwright.sync_api import Error as PlaywrightError
+
+from searchengine import InvertedIndex
+from searchengine.datasets import load_jsonl
+from searchengine.web import ScratchBackend, create_app
+
+pytestmark = pytest.mark.e2e
+
+# Text that would run, or turn into markup, if the page ever put a
+# document's text into it as HTML.
+HOSTILE = {
+    "id": "evil",
+    "title": "<img src=x onerror=\"document.title='pwned'\">Hostile <b>title</b>",
+    "body": "<script>document.title = 'pwned'</script> A hostile body.",
+    "category": "<i>tests</i>",
+}
+STARTUP_SECONDS = 10
+
+
+@pytest.fixture(scope="module")
+def server() -> Iterator[str]:
+    """The app, served on a free port of this machine for the module's tests."""
+    index = InvertedIndex()
+    index.add_many([*load_jsonl(), HOSTILE])
+    app = create_app(ScratchBackend(index), allowed_hosts=["127.0.0.1"])
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", ws="none")
+    running = uvicorn.Server(config)
+    thread = threading.Thread(target=running.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + STARTUP_SECONDS
+    while not running.started:
+        if not thread.is_alive() or time.monotonic() > deadline:
+            pytest.fail("the server did not start")
+        time.sleep(0.02)
+    port = running.servers[0].sockets[0].getsockname()[1]
+    yield f"http://127.0.0.1:{port}"
+    running.should_exit = True
+    thread.join(timeout=STARTUP_SECONDS)
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Browser]:
+    with sync_playwright() as playwright:
+        try:
+            chromium = playwright.chromium.launch(executable_path=os.environ.get("BROWSER_PATH"))
+        except PlaywrightError as error:
+            message = f"no browser for Playwright: {error.message.splitlines()[0]}"
+            if os.environ.get("REQUIRE_BROWSER") == "1":
+                pytest.fail(message)
+            pytest.skip(f"{message} (python -m playwright install chromium, or set BROWSER_PATH)")
+        yield chromium
+        chromium.close()
+
+
+@pytest.fixture
+def errors() -> list[str]:
+    """What the page logged as errors. A test must end with none left."""
+    return []
+
+
+@pytest.fixture
+def page(browser: Browser, server: str, errors: list[str]) -> Iterator[Page]:
+    """The search page, loaded and started, in a fresh browser context."""
+    context = browser.new_context(base_url=server)
+    tab = context.new_page()
+
+    def console(message: ConsoleMessage) -> None:
+        if message.type == "error":
+            errors.append(message.text)
+
+    tab.on("console", console)
+    tab.on("pageerror", lambda error: errors.append(str(error)))
+    tab.goto("/")
+    expect(tab.locator("#engines-info")).to_have_text("our engine: 26 documents")
+    yield tab
+    context.close()
+    assert errors == []
+
+
+def box(page: Page) -> Locator:
+    """The search box. (The two drop-down lists are comboboxes too.)"""
+    return page.get_by_role("combobox", name="Search the documents")
+
+
+def search(page: Page, query: str) -> None:
+    box(page).fill(query)
+    box(page).press("Enter")
+
+
+def hits(page: Page) -> Locator:
+    return page.locator("#hits .hit")
+
+
+def marks(locator: Locator) -> list[str]:
+    return locator.locator("mark").all_text_contents()
+
+
+# ---------- searching ----------
+
+
+def test_the_page_starts_with_examples_and_our_engine_only(page):
+    expect(page).to_have_title("Search engine")
+    expect(page.get_by_role("heading", name="Search the way search engines do")).to_be_visible()
+    expect(page.get_by_role("radio", name="Elasticsearch")).to_be_disabled()
+    expect(page.get_by_role("button", name="Compare the engines")).to_be_disabled()
+
+
+def test_a_search_shows_ranked_results_with_their_words_marked(page):
+    search(page, "inverted index")
+    expect(page).to_have_url(re.compile(r"/\?q=inverted\+index$"))
+    expect(page.locator("#status")).to_have_text(re.compile(r"^6 results from our engine, in "))
+    first = hits(page).first
+    expect(first.locator(".hit-title")).to_have_text("Inverted index")
+    assert marks(first.locator(".hit-title")) == ["Inverted", "index"]
+    assert set(marks(first.locator(".snippet"))) == {"inverted", "index"}
+    expect(first.locator(".meta")).to_contain_text("id 1")
+    expect(hits(page)).to_have_count(6)
+
+
+def test_a_quoted_phrase_is_marked_as_one_piece(page):
+    search(page, '"inverted index"')
+    expect(hits(page)).to_have_count(2)
+    assert marks(hits(page).first.locator(".snippet")) == ["inverted index", "inverted index"]
+
+
+def test_an_example_search_runs_with_one_click(page):
+    page.get_by_role("button", name="bm25 rankng, with typos fixed").click()
+    expect(page).to_have_url(re.compile(r"q=bm25\+rankng&fuzzy=true$"))
+    expect(page.get_by_role("checkbox", name="Fix typos")).to_be_checked()
+    expect(hits(page).first.locator(".hit-title")).to_have_text("BM25 ranking function")
+
+
+def test_did_you_mean_searches_the_corrected_words(page):
+    search(page, "invertd indx")
+    expect(page.locator("#status")).to_have_text(re.compile(r"^No results from our engine"))
+    expect(page.locator("#hits .no-results")).to_contain_text("turn on Fix typos")
+    suggestion = page.locator("#did-you-mean").get_by_role("button")
+    expect(suggestion).to_have_text("inverted index")
+    suggestion.click()
+    expect(box(page)).to_have_value("inverted index")
+    expect(hits(page)).to_have_count(6)
+
+
+def test_matching_every_word_narrows_the_results(page):
+    search(page, "inverted index")
+    page.get_by_label("Match").select_option("and")
+    expect(page).to_have_url(re.compile(r"mode=and"))
+    expect(hits(page)).to_have_count(2)
+
+
+def test_a_category_narrows_the_results_and_all_categories_widens_them(page):
+    search(page, "search")
+    expect(hits(page)).to_have_count(10)
+    page.locator(".facet", has_text="indexing").click()
+    expect(page).to_have_url(re.compile(r"category=indexing"))
+    expect(page.locator("#status")).to_have_text(re.compile(r"^1 result in indexing from"))
+    expect(page.locator(".facet", has_text="indexing")).to_have_attribute("aria-pressed", "true")
+    page.locator(".facet", has_text="All categories").click()
+    expect(page.locator("#status")).to_have_text(re.compile(r"^12 results from"))
+
+
+def test_results_come_ten_to_a_page(page):
+    search(page, "search")
+    expect(page.locator("#page-number")).to_have_text("Page 1 of 2")
+    expect(page.get_by_role("button", name="Previous")).to_be_disabled()
+    page.get_by_role("button", name="Next").click()
+    expect(page.locator("#page-number")).to_have_text("Page 2 of 2")
+    expect(hits(page)).to_have_count(2)
+    expect(page.locator("#hits")).to_have_attribute("start", "11")  # numbered on
+    expect(page.get_by_role("button", name="Next")).to_be_disabled()
+
+
+def test_back_and_forward_go_through_the_searches(page):
+    search(page, "inverted index")
+    expect(hits(page)).to_have_count(6)
+    search(page, "bm25")
+    expect(hits(page).first.locator(".hit-title")).to_have_text("BM25 ranking function")
+    page.go_back()
+    expect(box(page)).to_have_value("inverted index")
+    expect(hits(page)).to_have_count(6)
+    page.go_forward()
+    expect(box(page)).to_have_value("bm25")
+
+
+def test_a_link_to_a_search_opens_it(page):
+    page.goto("/?q=search&category=indexing")
+    expect(page.locator("#status")).to_have_text(re.compile(r"^1 result in indexing from"))
+    expect(box(page)).to_have_value("search")
+
+
+def test_a_search_the_engine_refuses_says_why(page, errors):
+    search(page, " ".join(f"w{number}" for number in range(65)))  # 64 words at most
+    expect(page.locator("#status")).to_have_class(re.compile(r"\berror\b"))
+    expect(page.locator("#status")).to_have_text(re.compile(r"^Sorry: .*64"))
+    assert errors == [
+        "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+    ]
+    errors.clear()  # the browser logs the refused request: expected here
+
+
+# ---------- autocomplete ----------
+
+
+def test_titles_are_suggested_and_chosen_with_the_keyboard(page):
+    search_box = box(page)
+    search_box.press_sequentially("inverted ind")
+    listbox = page.get_by_role("listbox", name="Titles")
+    expect(listbox).to_be_visible()
+    expect(search_box).to_have_attribute("aria-expanded", "true")
+    expect(listbox.get_by_role("option")).to_have_text(["Inverted index"])
+    search_box.press("ArrowDown")
+    expect(search_box).to_have_attribute("aria-activedescendant", "completion-0")
+    search_box.press("Enter")
+    expect(listbox).to_be_hidden()
+    expect(page).to_have_url(re.compile(r"\?q=Inverted\+index$"))
+
+
+def test_a_suggestion_is_chosen_with_the_mouse(page):
+    box(page).press_sequentially("bm")
+    page.get_by_role("option", name="BM25 ranking function").click()
+    expect(box(page)).to_have_value("BM25 ranking function")
+    expect(hits(page).first.locator(".hit-title")).to_have_text("BM25 ranking function")
+
+
+def test_escape_closes_the_suggestions(page):
+    search_box = box(page)
+    search_box.press_sequentially("inv")
+    expect(page.get_by_role("listbox")).to_be_visible()
+    search_box.press("Escape")
+    expect(page.get_by_role("listbox")).to_be_hidden()
+    expect(search_box).to_have_attribute("aria-expanded", "false")
+
+
+# ---------- why a score, and whole documents ----------
+
+
+def test_why_this_score_adds_up_the_parts(page):
+    search(page, "inverted index")
+    first = hits(page).first
+    first.get_by_text("Why this score?").click()
+    table = first.get_by_role("table")
+    expect(table.locator("caption")).to_contain_text("adds up one part per word or phrase")
+    expect(table.locator("tbody tr td:first-child")).to_have_text(["invert", "index"])
+
+
+def test_a_repeated_word_shows_how_many_times_it_counts(page):
+    search(page, "index index index")
+    first = hits(page).first
+    first.get_by_text("Why this score?").click()
+    expect(first.locator("tbody tr td:first-child")).to_have_text(["index \u00d73"])
+
+
+def test_a_title_opens_the_whole_document_and_escape_closes_it(page):
+    search(page, "inverted index")
+    hits(page).first.get_by_role("button", name="Inverted index").click()
+    dialog = page.get_by_role("dialog", name="Inverted index")
+    expect(dialog).to_be_visible()
+    expect(dialog.locator("#document-meta")).to_have_text("id 1 · indexing")
+    expect(dialog.locator("#document-text")).to_contain_text("maps every term")
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+
+
+# ---------- safety ----------
+
+
+def test_a_documents_markup_is_shown_as_text_and_never_runs(page):
+    search(page, "hostile")
+    hit = hits(page).first
+    expect(hit.locator(".hit-title")).to_have_text(re.compile(r"^<img src=x onerror="))
+    expect(hit.locator(".category")).to_have_text("<i>tests</i>")
+    expect(page.locator("#hits img, #hits b, #hits i, #hits script")).to_have_count(0)
+    hit.locator(".open-document").click()
+    expect(page.locator("#document-text")).to_contain_text("<script>document.title")
+    expect(page.locator("#document script")).to_have_count(0)
+    expect(page).to_have_title("Search engine")
+
+
+def test_the_policy_stops_an_injected_inline_script(page, errors):
+    page.evaluate(
+        """() => {
+            const script = document.createElement("script");
+            script.textContent = "document.title = 'pwned'";
+            document.body.append(script);
+        }"""
+    )
+    expect(page).to_have_title("Search engine")
+    assert any("Content Security Policy" in error for error in errors)
+    errors.clear()  # the one error this test expects
+
+
+# ---------- layout ----------
+
+
+def test_the_page_fits_a_phone_screen(browser, server):
+    context = browser.new_context(base_url=server, viewport={"width": 360, "height": 740})
+    try:
+        tab = context.new_page()
+        tab.goto("/?q=search+engine+relevance")
+        expect(hits(tab)).to_have_count(10)
+        assert tab.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    finally:
+        context.close()
+
+
+def test_the_page_follows_the_dark_color_scheme(page):
+    def background() -> str:
+        return str(page.evaluate("getComputedStyle(document.body).backgroundColor"))
+
+    page.emulate_media(color_scheme="light")
+    light = background()
+    page.emulate_media(color_scheme="dark")
+    assert background() != light
+
+
+def test_a_skip_link_leads_past_the_header_to_the_results(page):
+    page.goto("/?q=inverted+index")
+    expect(hits(page)).to_have_count(6)
+    page.keyboard.press("Tab")  # the first stop on a freshly loaded page
+    expect(page.get_by_role("link", name="Skip to results")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator("#results")).to_be_focused()

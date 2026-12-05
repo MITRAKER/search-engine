@@ -12,8 +12,6 @@ from __future__ import annotations
 import json
 import os
 import random
-import urllib.error
-import urllib.request
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
@@ -25,10 +23,11 @@ from searchengine.benchmark import ES_SYSTEMS, SCRATCH_SYSTEMS, load_collection,
 from searchengine.cli import main
 from searchengine.datasets import load_jsonl
 from searchengine.es_dsl import ANALYZER, flat_settings
-from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError, default_url
+from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError
 from searchengine.index import MAX_RESULTS
 from searchengine.scoring import float32
 from tests.fake_es import BAD_LINES, GOOD_LINE, engine_mappings, engine_settings
+from tests.live_es import live_client
 
 pytestmark = pytest.mark.integration
 
@@ -52,25 +51,9 @@ SUGGEST = ["analyzer", "ranked", "indexed", "tokenizes", "lucen", "elastisearch 
 TOLERANCE = 1e-6
 
 
-def _reachable(url: str) -> bool:
-    if not url.startswith(("http://", "https://")):
-        return False
-    try:
-        with urllib.request.urlopen(url, timeout=5):  # the scheme is checked above
-            return True
-    except (urllib.error.URLError, OSError):
-        return False
-
-
 @pytest.fixture(scope="module")
 def client() -> Iterator[Elasticsearch]:
-    url = default_url()
-    if not _reachable(url):
-        message = f"no Elasticsearch at {url} (start it: docker compose up -d --wait)"
-        if os.environ.get("REQUIRE_ES") == "1":
-            pytest.fail(message)
-        pytest.skip(message)
-    es = Elasticsearch(url)
+    es = live_client()
     yield es
     es.close()
 
