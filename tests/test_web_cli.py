@@ -4,6 +4,7 @@ uvicorn.run is replaced by a stand-in that records the app, so every test
 gets the app the command would serve, and no server starts.
 """
 
+import ast
 import json
 import sys
 import tomllib
@@ -16,7 +17,7 @@ import uvicorn
 from elastic_transport import ConnectionError as TransportConnectionError
 from fastapi.testclient import TestClient
 
-from searchengine.cli import web_main
+from searchengine import web_entry
 from searchengine.web import cli
 from searchengine.web.cli import allowed_hosts, main, page_url
 from tests.fake_es import BAD_LINES, GOOD_LINE, fake_client
@@ -310,11 +311,22 @@ def forget_the_web_package(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_the_command_starts_outside_the_web_package():
     pyproject = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text("utf-8"))
-    assert pyproject["project"]["scripts"]["searchengine-web"] == "searchengine.cli:web_main"
+    assert pyproject["project"]["scripts"]["searchengine-web"] == "searchengine.web_entry:main"
+
+
+def test_searchengine_cli_does_not_import_the_web_package():
+    # The web package imports searchengine.cli, so an import back would make a cycle.
+    source = (Path(__file__).parent.parent / "searchengine" / "cli.py").read_text("utf-8")
+    imported = [
+        "." * node.level + (node.module or "")
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.ImportFrom)
+    ]
+    assert not [name for name in imported if name.startswith((".web", "searchengine.web"))]
 
 
 def test_the_command_serves_the_page_when_the_web_extra_is_there(served):
-    assert web_main(["--port", "9000"]) == 0
+    assert web_entry.main(["--port", "9000"]) == 0
     [call] = served.calls
     assert call["port"] == 9000
 
@@ -322,7 +334,7 @@ def test_the_command_serves_the_page_when_the_web_extra_is_there(served):
 def test_without_the_web_extra_the_command_says_so_in_one_line(monkeypatch, capsys):
     forget_the_web_package(monkeypatch)
     monkeypatch.setitem(sys.modules, "fastapi", None)  # makes importing it fail
-    assert web_main(["--help"]) == 1  # even --help: the web package is imported first
+    assert web_entry.main(["--help"]) == 1  # even --help: the web package is imported first
     assert capsys.readouterr().err == (
         "searchengine-web: error: the search page needs the web extra: "
         "pip install 'searchengine-from-scratch[web]'\n"
@@ -333,5 +345,5 @@ def test_a_missing_module_of_our_own_is_not_blamed_on_the_web_extra(monkeypatch)
     forget_the_web_package(monkeypatch)
     monkeypatch.setitem(sys.modules, "searchengine.highlight", None)
     with pytest.raises(ModuleNotFoundError) as missing:
-        web_main([])
+        web_entry.main([])
     assert missing.value.name == "searchengine.highlight"

@@ -15,7 +15,7 @@ import argparse
 import html
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from .datasets import SAMPLE, load_jsonl
@@ -26,11 +26,6 @@ if TYPE_CHECKING:
     from elasticsearch import Elasticsearch
 
     from .es_engine import ElasticsearchEngine
-
-# What searchengine.web imports from outside the standard library: the web
-# extra, FastAPI and uvicorn, and what FastAPI brings with it. When one of
-# them is missing, the extra is not installed (see web_main).
-_WEB_PACKAGES: Final = frozenset({"fastapi", "pydantic", "pydantic_core", "starlette", "uvicorn"})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -246,28 +241,6 @@ def _print_es_results(
     facets = ", ".join(f"{name} ({count})" for name, count in result.facets.items())
     matches = "1 match" if result.total == 1 else f"{result.total} matches"
     print(f"\n{matches} in {result.took_ms} ms. Categories: {facets or 'none'}")
-
-
-def web_main(argv: Sequence[str] | None = None) -> int:
-    """Run searchengine-web, or say in one line that it needs the web extra.
-
-    The command lives in ``searchengine.web``, a package that imports
-    FastAPI as soon as it loads. Without the web extra, starting there would
-    end in a traceback before any argument is read, even ``--help``. So the
-    command starts here, and imports the package only inside this function.
-    """
-    try:
-        from .web.cli import main as serve  # noqa: PLC0415
-    except ModuleNotFoundError as error:
-        if error.name not in _WEB_PACKAGES:
-            raise  # one of our own modules is missing: a broken install, not the extra
-        print(
-            "searchengine-web: error: the search page needs the web extra: "
-            "pip install 'searchengine-from-scratch[web]'",
-            file=sys.stderr,
-        )
-        return 1
-    return serve(argv)
 
 
 if __name__ == "__main__":

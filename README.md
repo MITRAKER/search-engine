@@ -235,6 +235,7 @@ searchengine/
   highlight.py   snippets, and the matching words marked
   autocomplete.py  title autocomplete
   cli.py         command line, for both engines
+  web_entry.py   starts searchengine-web, or says that it needs the web extra
   web/           searchengine-web: the JSON API (FastAPI) and the search page (static/)
   data/          25-document sample dataset, and 12 judged queries for it
 scripts/         JPL rule checker, golden-file recorders, release notes

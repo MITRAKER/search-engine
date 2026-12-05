@@ -50,7 +50,7 @@ dev = [
 [project.scripts]
 searchengine = "searchengine.cli:main"
 searchengine-bench = "searchengine.benchmark:main"
-searchengine-web = "searchengine.cli:web_main"
+searchengine-web = "searchengine.web_entry:main"
 
 [project.urls]
 Homepage = "https://github.com/MITRAKER/search-engine"
@@ -110,6 +110,7 @@ max-statements = 40
 "searchengine/cli.py" = ["T201"]  # a CLI prints on purpose
 "searchengine/benchmark.py" = ["T201"]  # so does the benchmark's
 "searchengine/web/cli.py" = ["T201"]  # and the web server's
+"searchengine/web_entry.py" = ["T201"]  # and its entry point's
 "scripts/*.py" = ["T201"]
 "tests/*.py" = ["ARG", "PLR0913", "S"]
 
