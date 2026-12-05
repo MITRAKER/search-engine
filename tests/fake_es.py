@@ -21,7 +21,7 @@ from searchengine.es_dsl import flat_settings, index_fingerprint, index_mappings
 # document, then one that Elasticsearch 9.5.5 refuses (a metadata field, a
 # keyword over Lucene's 32,766-byte limit, an empty name, an empty path
 # segment, a path that collides with a mapped field), or one with a lone
-# surrogate, which our own JSON encoding refuses.
+# surrogate, which our own document check (normalize_document) refuses.
 GOOD_LINE: Final = '{"id": "g1", "title": "fine title", "body": "fine body"}'
 BAD_LINES: Final = (
     '{"id": "1", "title": "bad \\ud800 char", "body": "index"}',

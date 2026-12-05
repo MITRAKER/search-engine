@@ -1443,9 +1443,9 @@ CDN and runs inline scripts, which the policy forbids.
 3. **Both engines on a live Elasticsearch** (`test_web_integration.py`):
    every request goes to both engines, and the answers must agree. Texts
    built to be tricky (phrases across punctuation, side by side,
-   overlapping, with a stopword inside, with characters HTML would read)
-   must be marked by our engine exactly as Elasticsearch marks them, piece
-   for piece. That is how the phrase marking of 6.2 was found and fixed: our
+   overlapping, with a stopword inside, longer than a snippet, with
+   characters HTML would read) must be marked by our engine exactly as
+   Elasticsearch marks them, piece for piece. That is how the phrase marking of 6.2 was found and fixed: our
    engine used to mark every word of a phrase wherever it occurred.
 4. **A real browser** (`test_web_e2e.py`, marked `e2e`): a real server runs
    in a thread, and Playwright drives Chromium through the page as a person

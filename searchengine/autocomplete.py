@@ -74,8 +74,8 @@ class TitleCompleter:
         titles but keeps its first ``k`` hits by score, and a one-word prefix
         scores every title alike, so they come in index order; it also gives
         a shared title once, after that cut. So the two engines give the
-        same titles only when no more than ``k`` documents match, and maybe
-        in another order (LEARNING.md, 6.3).
+        same titles when no more than ``k`` documents match, though maybe in
+        another order (LEARNING.md, 6.3).
         """
         if not isinstance(prefix, str):
             raise TypeError("prefix must be a str")
