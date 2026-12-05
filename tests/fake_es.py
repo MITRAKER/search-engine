@@ -234,6 +234,10 @@ class FakeElasticsearch:
         self.documents += sum("error" not in item["create"] for item in items)
         return Response({"errors": bool(self.bulk_errors), "items": items})
 
+    def info(self, **kwargs: Any) -> Response:
+        self.record("info", kwargs)
+        return Response({"version": {"number": "9.5.5"}})
+
     def count(self, **kwargs: Any) -> Response:
         self.record("count", kwargs)
         return Response({"count": self.documents})

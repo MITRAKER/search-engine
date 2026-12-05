@@ -30,18 +30,18 @@ def test_es_engine_fills_a_new_index_and_prints_results(capsys):
     out = capsys.readouterr().out
     assert "1. [ 1.234] Inverted index  (id=1)" in out
     assert "body: An [inverted] <index>" in out  # markup for the terminal, HTML unescaped
-    assert "1 matches in 3 ms. Categories: indexing (1)" in out
+    assert "1 match in 3 ms. Categories: indexing (1)" in out
 
 
 def test_es_engine_reuses_an_existing_index_and_can_explain(capsys):
     client, fake = fake_client(existing=True)
-    fake.search_responses = [search_response([HIT]), {"suggest": {}}]
+    fake.search_responses = [search_response([HIT, HIT], total=2), {"suggest": {}}]
     fake.explain_result = EXPLANATION
     assert main(["--engine", "es", "--explain", "inverted index"], es_client=client) == 0
     assert fake.called("bulk") == []
     out = capsys.readouterr().out
     assert "1.234  sum of:" in out
-    assert "Categories: none" in out
+    assert "2 matches in 3 ms. Categories: none" in out
 
 
 def test_es_engine_suggests_and_reports_no_results(capsys):
@@ -173,7 +173,15 @@ def test_an_empty_index_name_is_refused_not_replaced(capsys):
 
 
 @pytest.mark.parametrize(
-    "arguments", [["--category", "web"], ["--index", "notes"], ["--index", ""], ["--category", ""]]
+    "arguments",
+    [
+        ["--category", "web"],
+        ["--index", "notes"],
+        ["--index", ""],
+        ["--category", ""],
+        ["--autocomplete"],
+        ["--engine", "scratch", "--es-url", "http://localhost:9200"],
+    ],
 )
 def test_elasticsearch_options_need_the_es_engine(capsys, arguments):
     with pytest.raises(SystemExit) as exit_info:
@@ -187,3 +195,92 @@ def test_a_missing_elasticsearch_package_is_explained(capsys, monkeypatch):
         monkeypatch.setitem(sys.modules, module, None)  # makes importing it fail
     assert main(["--engine", "es", "x"]) == 1
     assert "pip install 'searchengine-from-scratch[es]'" in capsys.readouterr().err
+
+
+URL = "http://127.0.0.1:9200"
+TITLE_HIT = {"_id": "1", "_score": 1.0, "_source": {"title": "Inverted index"}}
+
+
+def test_es_url_chooses_elasticsearch_at_that_url(capsys, monkeypatch):
+    client, fake = fake_client(existing=True)
+    fake.search_responses = [search_response([HIT]), {"suggest": {}}]
+    urls = []
+
+    def make_client(url):
+        urls.append(url)
+        return client
+
+    monkeypatch.setattr("elasticsearch.Elasticsearch", make_client)
+    assert main(["--es-url", URL, "inverted index"]) == 0
+    assert urls == [URL]
+    assert "1. [ 1.234] Inverted index  (id=1)" in capsys.readouterr().out
+
+
+def test_an_unreachable_es_url_is_named(capsys):
+    client, fake = fake_client()
+    fake.fail_with = TransportConnectionError("refused")
+    assert main(["--es-url", "http://localhost:1", "x"], es_client=client) == 1
+    assert "cannot reach Elasticsearch at http://localhost:1." in capsys.readouterr().err
+
+
+def test_autocomplete_prints_titles(capsys):
+    client, fake = fake_client(existing=True)
+    fake.search_responses = [search_response([TITLE_HIT])]
+    assert (
+        main(["--es-url", URL, "--autocomplete", "-k", "3", "inverted ind"], es_client=client) == 0
+    )
+    assert capsys.readouterr().out == "Inverted index\n"
+    [search] = fake.called("search")
+    assert search["size"] == 3
+    assert search["query"]["multi_match"]["type"] == "bool_prefix"
+
+
+def test_autocomplete_fills_a_new_index_first(capsys):
+    client, fake = fake_client()
+    fake.search_responses = [search_response([TITLE_HIT])]
+    assert main(["--engine", "es", "--autocomplete", "inv"], es_client=client) == 0
+    assert len(fake.called("bulk")[0]["operations"]) == 2 * 25  # the sample data
+    assert capsys.readouterr().out == "Inverted index\n"
+
+
+def test_a_bad_prefix_fails_before_the_index_is_touched(capsys):
+    client, fake = fake_client(existing=True)
+    assert main(["--engine", "es", "--autocomplete", "x" * 257], es_client=client) == 1
+    assert "prefix is longer than 256 characters" in capsys.readouterr().err
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--autocomplete", "--category", "web"],
+        ["--autocomplete", "--explain"],
+        ["--autocomplete", "--fuzzy"],
+        ["--autocomplete", "-k", "21"],
+    ],
+)
+def test_autocomplete_refuses_what_it_cannot_do(capsys, arguments):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--es-url", URL, *arguments, "x"])
+    assert exit_info.value.code == 2
+    assert "--autocomplete" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///x",
+        "localhost:9200",
+        "http:///x",
+        "http://localhost:99999",
+        "http://user@localhost",
+        "http://user:secret@localhost",
+        "http://localhost/?pretty",
+        "http://localhost/#top",
+    ],
+)
+def test_bad_es_urls_are_refused(capsys, url):
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--es-url", url, "x"])
+    assert exit_info.value.code == 2
+    assert "--es-url must" in capsys.readouterr().err

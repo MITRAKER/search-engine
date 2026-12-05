@@ -22,6 +22,7 @@ import heapq
 import itertools
 import json
 from array import array
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -104,21 +105,29 @@ class Clause:
     ``dfs`` holds the document frequency of each term. When the scores
     follow Lucene's steps (see ``SearchOptions``), each frequency is a 32-bit
     float, summed the way Lucene sums it (``scoring._lucene_freqs``).
+    ``boost`` is how many times the query holds the term: like Lucene, we
+    score a repeated term once, boosted ("index index index" is index^3).
     """
 
     terms: tuple[str, ...]
     tfs: dict[str, float]
     dfs: tuple[int, ...]
+    boost: int = 1
 
 
 @dataclass(frozen=True, slots=True)
 class ClauseScore:
-    """How one clause contributed to a document's score (see ``explain``)."""
+    """How one clause contributed to a document's score (see ``explain``).
+
+    ``boost`` is how many times the query holds the clause's term: the score
+    counts it that many times (see ``Clause``).
+    """
 
     terms: tuple[str, ...]
     idf: float
     tf: float
     score: float
+    boost: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -519,12 +528,15 @@ class InvertedIndex:
         """Turn a query into scoring clauses: one per term, or one phrase.
 
         With ``lucene``, frequencies are 32-bit floats, summed as Lucene sums them.
+        A term the query holds several times is one clause, boosted by its
+        count, as Lucene's BooleanQuery merges equal clauses. In 32-bit
+        floats, that is not quite the same as adding up the copies.
         """
         if not parsed.phrase or len(parsed.tokens) < 2:
             clauses = []
-            for token in parsed.tokens:
-                term_tfs, df = self._term_stats(token.term, weights, lucene)
-                clauses.append(Clause((token.term,), term_tfs, (df,)))
+            for term, count in Counter(token.term for token in parsed.tokens).items():
+                term_tfs, df = self._term_stats(term, weights, lucene)
+                clauses.append(Clause((term,), term_tfs, (df,), count))
             return clauses
         first = parsed.tokens[0].position
         offsets = [(t.term, t.position - first) for t in parsed.tokens]
@@ -609,10 +621,12 @@ class InvertedIndex:
             idf = _lucene_idf(n, clause.dfs)
             inverses = self._norm_inverses(docs, weights, _float32(avgdl), options, known)
             freqs = [clause.tfs[doc_id] for doc_id in docs]
-            return idf, _lucene_bm25(_lucene_weight(idf, options.k1), freqs, inverses)
+            weight = _lucene_weight(idf, options.k1, clause.boost)
+            return idf, _lucene_bm25(weight, freqs, inverses)
         idf = self._clause_idf(clause, n, options.ranker)
+        weight = clause.boost * idf
         tfs = [(doc_id, clause.tfs[doc_id]) for doc_id in docs]
-        return idf, [idf * self._tf_part(doc_id, tf, weights, avgdl, options) for doc_id, tf in tfs]
+        return idf, [weight * self._tf_part(d, tf, weights, avgdl, options) for d, tf in tfs]
 
     def _norm_inverses(
         self,
@@ -726,7 +740,7 @@ class InvertedIndex:
             tf = clause.tfs.get(doc_id, 0.0)
             if tf > 0:
                 idf, scores = self._clause_scores(clause, [doc_id], stats, weights, options, known)
-                breakdown.append(ClauseScore(clause.terms, idf, tf, scores[0]))
+                breakdown.append(ClauseScore(clause.terms, idf, tf, scores[0], clause.boost))
         return breakdown
 
     # ---------- persistence ----------

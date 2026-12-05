@@ -23,6 +23,13 @@ def test_cli_suggests_and_explains(capsys):
     assert "idf=" in out
 
 
+def test_cli_explain_shows_a_repeated_word_once_with_its_count(capsys):
+    assert main(["--explain", "indexed indexing index", "-k", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "1. [ 7.265] Inverted index  (id=1)" in out
+    assert "      index x3 " in out
+
+
 def test_cli_no_results(capsys):
     main(["xylophone"])
     assert "No results." in capsys.readouterr().out
@@ -127,7 +134,7 @@ def test_load_jsonl_rejects_invalid_utf8(tmp_path):
 
 def test_line_limit_counts_bytes_not_characters(tmp_path, monkeypatch):
     path = tmp_path / "docs.jsonl"
-    path.write_text('{"a":"éé"}\n', encoding="utf-8")  # 11 characters, 13 bytes
+    path.write_text('{"a":"éé"}\n', encoding="utf-8", newline="\n")
     monkeypatch.setattr("searchengine.datasets.MAX_LINE_BYTES", 12)
     with pytest.raises(ValueError, match="longer than 12 bytes"):
         list(load_jsonl(path))

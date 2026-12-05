@@ -614,6 +614,34 @@ def test_suggest_is_bounded_like_search(sample_index):
     assert sample_index.suggest(" ".join(["the"] * (MAX_QUERY_TERMS + 1))) is None
 
 
+def test_a_repeated_word_is_one_clause_boosted_by_its_count(sample_index):
+    """Lucene merges "indexed indexing index" (one stem, three times) into one
+    clause with boost 3, and Elasticsearch 9.5.5 gives document 1 this score.
+    Adding up three copies of the word's score gives the 32-bit float below."""
+    [hit] = sample_index.search("indexed indexing index", k=1)
+    assert (hit.doc_id, hit.score) == ("1", 7.264875411987305)
+    [part] = sample_index.explain("indexed indexing index", "1")
+    assert (part.terms, part.boost, part.score) == (("index",), 3, hit.score)
+    [single] = sample_index.explain("index", "1")
+    assert (single.boost, single.idf, single.tf) == (1, part.idf, part.tf)
+    assert float32(3 * single.score) == 7.264874458312988  # three copies: one step lower
+
+
+def test_a_repeated_word_counts_as_often_with_tfidf(sample_index):
+    options = SearchOptions(ranker="tfidf")
+    [part] = sample_index.explain("index index", "1", options=options)
+    [single] = sample_index.explain("index", "1", options=options)
+    assert (part.boost, part.score) == (2, 2 * single.score)
+
+
+def test_and_mode_needs_a_repeated_word_once(sample_index):
+    options = SearchOptions(mode="and")
+    once = sample_index.search("inverted index", options=options)
+    assert [hit.doc_id for hit in sample_index.search("inverted index index", options=options)] == [
+        hit.doc_id for hit in once
+    ]
+
+
 # ---------- explain ----------
 
 
