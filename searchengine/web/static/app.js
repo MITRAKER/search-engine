@@ -19,6 +19,7 @@ const status = $("status");
 
 let engines = new Set(["scratch"]); // the engines the server runs
 let searchController = null; // aborts a search when a newer one starts
+let documentController = null; // and a document when another title is clicked
 let completeController = null;
 let completeTimer = 0;
 let shownSearch = null; // the URL's query (?q=...) whose search the page shows
@@ -462,8 +463,12 @@ function explanationTable(result) {
 
 async function openDocument(engine, id) {
   const dialog = $("document");
+  // Answers can come out of order: only the title clicked last opens, and
+  // the document asked for before it is no longer awaited.
+  if (documentController) documentController.abort();
+  documentController = new AbortController();
   try {
-    const doc = await api("/api/documents", { id, engine });
+    const doc = await api("/api/documents", { id, engine }, documentController.signal);
     $("document-title").textContent = doc.fields.title || `Document ${doc.id}`;
     const meta = [`id ${doc.id}`];
     if (doc.fields.category) meta.push(doc.fields.category);
@@ -478,7 +483,7 @@ async function openDocument(engine, id) {
     }
     dialog.showModal();
   } catch (error) {
-    showError(error);
+    if (error.name !== "AbortError") showError(error);
   }
 }
 

@@ -674,6 +674,22 @@ def test_a_title_opens_the_whole_document_and_escape_closes_it(page):
     expect(dialog).to_be_hidden()
 
 
+def test_the_title_clicked_last_is_the_document_shown(page, answers):
+    def first_document(request: Request) -> bool:
+        return "/api/documents?id=1&" in request.url  # "Inverted index"
+
+    search(page, "inverted index")
+    titles = page.locator("#hits .open-document")
+    expect(titles).to_have_count(6)
+    with answers.held("/api/documents", id="1"):
+        with page.expect_request(first_document):
+            titles.nth(0).click()
+        with page.expect_event("requestfailed", first_document):
+            titles.nth(1).click()  # before the first document has come
+        expect(page.get_by_role("dialog", name="Phrase queries")).to_be_visible()
+    expect(page.locator("#document-title")).to_have_text("Phrase queries")
+
+
 def test_a_document_opens_whatever_its_id(page):
     search(page, "dots")
     hits(page).first.get_by_role("button", name="Two dots").click()
