@@ -1277,6 +1277,12 @@ know, so a typo like `rankr=tfidf` is an error, not silently ignored. The same
 types describe the API in OpenAPI form at `/api/openapi.json`, and check what
 each route returns.
 
+A limit can depend on two parameters. A fuzzy query costs far more than a
+plain one: for each fuzzy word, Elasticsearch builds an automaton of the
+words within two edits of it, in each field, and 64 long words take it
+seconds. So with `fuzzy=true` a query may hold at most 256 characters. A
+`model_validator` checks that, because it sees all the parameters at once.
+
 | Endpoint | Returns |
 |---|---|
 | `GET /api/search` | a page of hits (title and snippet as marked segments), the total, facets, "did you mean", the time taken |

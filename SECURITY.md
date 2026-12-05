@@ -37,5 +37,7 @@ The search page shows text from documents that nobody checked, so:
   web page elsewhere from reaching it through DNS rebinding, and it listens
   on 127.0.0.1 unless told otherwise.
 - Every parameter of the API has limits, checked before an engine sees it.
+  A fuzzy query, which costs an engine far more than a plain one, has a
+  lower length limit of its own.
 - The Docker image runs as a user without root rights. It and the
   Elasticsearch image are pinned by digest, and Dependabot proposes updates.

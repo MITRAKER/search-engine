@@ -16,7 +16,7 @@ from searchengine.es_engine import ElasticsearchEngine
 from searchengine.index import MAX_QUERY_TERMS, MAX_RESULTS
 from searchengine.scoring import float32
 from searchengine.web import ScratchBackend, create_app
-from searchengine.web.app import MAX_PAGE_SIZE, SECURITY_HEADERS
+from searchengine.web.app import MAX_FUZZY_QUERY_LENGTH, MAX_PAGE_SIZE, SECURITY_HEADERS
 from searchengine.web.backends import EngineFailedError, EngineUnavailableError
 from searchengine.web.es_backend import ElasticsearchBackend, engine_errors
 from tests.fake_es import FakeElasticsearch, fake_client, not_found, search_response
@@ -158,6 +158,18 @@ def test_bad_search_requests_are_refused(client, params, status, detail):
     assert response.status_code == status
     if detail is not None:
         assert detail in response.json()["detail"]
+
+
+@pytest.mark.parametrize(("path", "params"), [("/api/search", {}), ("/api/explain", {"id": "1"})])
+def test_a_fuzzy_query_is_limited_in_length(client, path, params):
+    """A fuzzy word costs Elasticsearch an automaton: 64 long ones, seconds of its time."""
+    longest = ("invertd indx " * 30)[:MAX_FUZZY_QUERY_LENGTH]
+    assert client.get(path, params={**params, "q": longest, "fuzzy": "true"}).status_code == 200
+    response = client.get(path, params={**params, "q": longest + "x", "fuzzy": "true"})
+    assert response.status_code == 422
+    [problem] = response.json()["detail"]
+    assert problem["msg"] == f"fuzzy queries are limited to {MAX_FUZZY_QUERY_LENGTH} characters"
+    assert client.get(path, params={**params, "q": longest + "x"}).status_code == 200  # not fuzzy
 
 
 # ---------- search on Elasticsearch ----------

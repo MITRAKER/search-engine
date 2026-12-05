@@ -35,13 +35,14 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import MappingProxyType
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, Self
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi import Path as PathParam
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+from pydantic_core import PydanticCustomError
 from starlette.datastructures import MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -62,6 +63,7 @@ from .backends import Backend, EngineFailedError, EngineName, EngineUnavailableE
 
 STATIC_DIR: Final = Path(__file__).resolve().parent / "static"
 MAX_PAGE_SIZE: Final = 50
+MAX_FUZZY_QUERY_LENGTH: Final = 256  # characters; fuzzy work is costly (see _short_if_fuzzy)
 SECURITY_HEADERS: Final = MappingProxyType(
     {
         # Everything from this server only, no inline script or style, and
@@ -203,6 +205,24 @@ def _status(backend: Backend) -> EngineOut:
 # "rankr=tfidf") is refused with 422 instead of being silently ignored.
 
 
+def _short_if_fuzzy(q: str, fuzzy: bool) -> None:
+    """Refuse a fuzzy query longer than MAX_FUZZY_QUERY_LENGTH: a 422, like any limit.
+
+    Fuzzy work grows with every word. For each one, Elasticsearch builds an
+    automaton of the words within two edits of it, in each field: 64 words
+    of 40 letters take it a second, and 64 of 255 letters need more memory
+    than its circuit breaker allows. Our engine compares each word it does
+    not know with every indexed word of about its length. 256 characters
+    take Elasticsearch about 0.1 s at most, and still hold dozens of words.
+    """
+    if fuzzy and len(q) > MAX_FUZZY_QUERY_LENGTH:
+        raise PydanticCustomError(
+            "fuzzy_query_too_long",
+            "fuzzy queries are limited to {max_length} characters",
+            {"max_length": MAX_FUZZY_QUERY_LENGTH},
+        )
+
+
 class SearchParams(BaseModel, extra="forbid"):
     q: str = Field(max_length=MAX_QUERY_LENGTH, description='words, or a "quoted phrase"')
     engine: EngineName = "scratch"
@@ -213,6 +233,11 @@ class SearchParams(BaseModel, extra="forbid"):
     page: int = Field(default=1, ge=1, le=MAX_RESULTS)
     size: int = Field(default=10, ge=1, le=MAX_PAGE_SIZE)
 
+    @model_validator(mode="after")
+    def _fuzzy_limit(self) -> Self:
+        _short_if_fuzzy(self.q, self.fuzzy)
+        return self
+
 
 class ExplainParams(BaseModel, extra="forbid"):
     q: str = Field(max_length=MAX_QUERY_LENGTH, description='words, or a "quoted phrase"')
@@ -221,6 +246,11 @@ class ExplainParams(BaseModel, extra="forbid"):
     ranker: Ranker = "bm25"
     mode: Mode = "or"
     fuzzy: bool = False
+
+    @model_validator(mode="after")
+    def _fuzzy_limit(self) -> Self:
+        _short_if_fuzzy(self.q, self.fuzzy)
+        return self
 
 
 class CompleteParams(BaseModel, extra="forbid"):
