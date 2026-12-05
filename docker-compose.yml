@@ -2,6 +2,8 @@
 #   docker compose up -d --wait start it, and wait until it is healthy
 #   curl localhost:9200          check it is up
 #   docker compose down -v      stop it and delete its data
+# And the search page over both engines, built from the Dockerfile:
+#   docker compose --profile web up -d --wait     then open http://localhost:8000
 services:
   elasticsearch:
     # Pinned by digest, like the GitHub Actions; Dependabot proposes updates.
@@ -24,5 +26,19 @@ services:
       test: ["CMD-SHELL", "curl -fs 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s'"]
       interval: 10s
       retries: 30
+
+  web:
+    # Only with --profile web: the tests need Elasticsearch alone.
+    profiles: [web]
+    build: .
+    command: ["--es"]                   # after the image's searchengine-web --host 0.0.0.0
+    environment:
+      - ES_URL=http://elasticsearch:9200  # the service above, on compose's own network
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"           # reachable from this machine only
+
 volumes:
   esdata:
