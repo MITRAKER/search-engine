@@ -50,6 +50,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from searchengine import InvertedIndex, SearchOptions
 from searchengine.datasets import load_jsonl
 from searchengine.web import ScratchBackend, create_app
+from searchengine.web.app import STATIC_DIR
 from searchengine.web.backends import EngineName, EngineUnavailableError, ResultPage
 
 pytestmark = pytest.mark.e2e
@@ -426,6 +427,36 @@ def test_a_failed_comparison_leaves_nothing_of_the_last_one(
         "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
     ]
     errors.clear()  # the browser logs the failed request: expected here
+
+
+# ---------- comparing the engines ----------
+
+# Scores, and the _score that Elasticsearch 9.5.5 wrote for each, given as
+# the boost of a constant_score query.
+ELASTICSEARCH_SCORES = [
+    (2.479618072509765625, "2.479618"),  # the fewest digits that read back as this float
+    (2.00390625, "2.0039062"),  # an exact tie goes to the even digit, not up
+    (1.00390625, "1.0039062"),
+    (4.00390625, "4.0039062"),
+    (7.23828125, "7.2382812"),
+    (41.0703125, "41.070312"),
+    (2.0**-96, "1.2621775e-29"),  # 1.2621775E-29: the shorter decimal is above the power of two
+]
+
+
+@pytest.mark.parametrize(("score", "written"), ELASTICSEARCH_SCORES)
+def test_a_score_is_compared_in_the_digits_elasticsearch_writes(browser, score, written):
+    source = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    function = re.search(r"^function exactScore\(score\) \{$.*?^\}$", source, re.DOTALL | re.M)
+    assert function is not None
+    # The page runs only its own script, so the function runs alone, in a blank page.
+    call = f"(score) => {{ {function[0]}; return exactScore(Math.fround(score)); }}"
+    tab = browser.new_page()
+    try:
+        shown = tab.evaluate(call, score)
+    finally:
+        tab.close()
+    assert shown == written
 
 
 # ---------- autocomplete ----------

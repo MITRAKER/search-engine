@@ -1408,7 +1408,10 @@ build step, so what you read in `static/` is what runs.
   ask for less motion (`prefers-reduced-motion`).
 - **Compare the engines**: both rankings side by side, the places where they
   differ highlighted, and each score in the fewest digits that tell 32-bit
-  floats apart (as Elasticsearch writes them), so equal means bit for bit.
+  floats apart, so equal means bit for bit. The digits are the ones
+  Elasticsearch writes (Java's `Float.toString`): of the decimals that
+  short, the closest to the score, and on an exact tie the one ending in an
+  even digit, so 2.00390625 is written 2.0039062, not 2.0039063.
 
 ### 6.5 Security: a page that shows text nobody checked
 

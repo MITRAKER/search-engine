@@ -150,14 +150,30 @@ function formatScore(score) {
   return score.toFixed(3);
 }
 
-// A 32-bit score in the fewest digits that tell it apart from its
-// neighbors, as Elasticsearch writes it: 2.479618, not 2.4796180725097656.
+// A 32-bit score in the digits Elasticsearch writes it with (Java's
+// Float.toString): the fewest digits that read back as the same 32-bit
+// float, so 2.479618 and not 2.4796180725097656. Of the decimals that short,
+// the one closest to the score, and on an exact tie the one that ends in an
+// even digit: 2.0039062 for 2.00390625, where rounding half up gives 2.0039063.
 function exactScore(score) {
+  const readsBack = (decimal) => Math.fround(decimal) === score;
   for (let digits = 1; digits <= 9; digits += 1) {
-    const shown = Number(score.toPrecision(digits));
-    if (Math.fround(shown) === score) return shown.toString();
+    // The closest decimal with this many digits, n × 10^power (a tie goes up),
+    // and the one a step from it, on the other side of the score.
+    const [mantissa, exponent] = score.toExponential(digits - 1).split("e");
+    const n = Number(mantissa.replace(".", ""));
+    const power = Number(exponent) - digits + 1;
+    const near = Number(`${n}e${power}`);
+    const other = Number(`${near < score ? n + 1 : n - 1}e${power}`);
+    const tie = Number(`${10 * n - 5}e${power - 1}`) === score;
+    if (tie && n % 2 === 1 && readsBack(other)) return String(other);
+    if (readsBack(near)) return String(near);
+    // Floats are twice as far apart just above a power of two as just below
+    // it, so there the decimal a step further up can read back when the
+    // closer one below does not.
+    if (readsBack(other)) return String(other);
   }
-  return score.toString();
+  return String(score);
 }
 
 function engineName(engine) {
