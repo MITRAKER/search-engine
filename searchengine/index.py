@@ -18,6 +18,7 @@ Elasticsearch's ``combined_fields`` query runs, so both give the same scores.
 
 from __future__ import annotations
 
+import dataclasses
 import heapq
 import itertools
 import json
@@ -102,23 +103,28 @@ class Hit:
 
 
 @dataclass(frozen=True, slots=True)
-class SearchPage:
-    """What a search page shows: the best hits, how many matched, and facets.
-
-    ``facets`` maps each category to its number of matching documents.
-    """
-
-    hits: list[Hit]
-    total: int
-    facets: dict[str, int]
-
-
-@dataclass(frozen=True, slots=True)
 class ParsedQuery:
     """A query after analysis. ``phrase`` is True for "quoted" queries."""
 
     tokens: tuple[Token, ...]
     phrase: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SearchPage:
+    """What a search page shows: the best hits, how many matched, and facets.
+
+    ``facets`` maps each category to its number of matching documents.
+    ``parsed`` is the query as it was searched, fuzzy corrections included,
+    so the caller can mark its words without parsing it again: the fuzzy
+    corrections are the costly part of a search. Pages are compared by what
+    they show, so ``parsed`` is left out of the comparison.
+    """
+
+    hits: list[Hit]
+    total: int
+    facets: dict[str, int]
+    parsed: ParsedQuery = dataclasses.field(default=ParsedQuery((), phrase=False), compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -816,11 +822,17 @@ class InvertedIndex:
         ``total``, while ``facets`` still counts every category. So a user
         sees what the other categories hold, and can switch to one. That is
         what Elasticsearch's ``post_filter`` does, and both engines give the
-        same answer, worked out in one pass over the matches.
+        same answer, worked out in one pass over the matches. The page also
+        keeps the parsed query, for the caller to mark its words.
         """
         _check_k(k)
         check_category(category)
-        clauses, weights, options = self._prepare(query, options, field_weights)
+        # _prepare's steps, but keeping the parsed query (see SearchPage).
+        options = SearchOptions() if options is None else options
+        check_options(options)
+        weights = resolve_field_weights(self.fields, field_weights)
+        parsed = self.parse(query, fuzzy=options.fuzzy, fields=weights)
+        clauses = self._clauses(parsed, weights, _follows_lucene(options))
         scores = self._score_docs(clauses, weights, options)
         facets = self._facets(scores)
         if category is not None:
@@ -829,7 +841,7 @@ class InvertedIndex:
                 for doc_id, score in scores.items()
                 if self.docs[doc_id].get(FACET_FIELD) == category
             }
-        return SearchPage(self._best(scores, k), len(scores), facets)
+        return SearchPage(self._best(scores, k), len(scores), facets, parsed)
 
     def _facets(self, doc_ids: Iterable[str]) -> dict[str, int]:
         """The documents per category, as Elasticsearch's terms aggregation counts them.

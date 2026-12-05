@@ -15,6 +15,7 @@ from searchengine import InvertedIndex, SearchOptions
 from searchengine.es_engine import ElasticsearchEngine
 from searchengine.index import MAX_QUERY_TERMS, MAX_RESULTS
 from searchengine.scoring import float32
+from searchengine.spelling import SpellingIndex
 from searchengine.web import ScratchBackend, create_app
 from searchengine.web.app import MAX_FUZZY_QUERY_LENGTH, MAX_PAGE_SIZE, SECURITY_HEADERS
 from searchengine.web.backends import EngineFailedError, EngineUnavailableError
@@ -117,6 +118,20 @@ def test_search_suggests_a_fix_for_typos_unless_it_fixes_them(client):
     assert fixed["suggestion"] is None
     assert fixed["hits"][0]["id"] == "1"
     assert marked(fixed["hits"][0]["title"]) == ["Inverted", "index"]  # the corrected words
+
+
+def test_a_fuzzy_search_corrects_each_word_once(client, monkeypatch):
+    """Correcting a word scans the spelling index, the costly part of a fuzzy search."""
+    corrected = []
+    candidates = SpellingIndex.candidates
+
+    def counted(self, word):
+        corrected.append(word)
+        return candidates(self, word)
+
+    monkeypatch.setattr(SpellingIndex, "candidates", counted)
+    search(client, q="elastisearch", fuzzy="true")
+    assert corrected == ["elastisearch"]
 
 
 def test_search_options_reach_the_engine(client, sample_index):

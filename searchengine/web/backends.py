@@ -133,7 +133,9 @@ class ScratchBackend:
         took_ms = (time.perf_counter() - started) * 1000
         # With fuzzy on, the query is already corrected: no need to suggest.
         suggestion = None if options.fuzzy else self.index.suggest(query)
-        parsed = self.index.parse(query, fuzzy=options.fuzzy)
+        # The words to mark are the ones searched for, corrections included.
+        # The page holds them: parsing again would correct every word twice.
+        parsed = page.parsed
         # A phrase is marked only where it occurs, as Elasticsearch marks it.
         terms = (
             Phrase.of(parsed.tokens)
