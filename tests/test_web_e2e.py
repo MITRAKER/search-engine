@@ -8,8 +8,10 @@ fails if the page logs an error, which is how a blocked script or a failed
 request shows.
 
 A test can hold back the server's answers to chosen requests, as a slow
-server would, and let them go when it decides. So it sets the order in
-which answers arrive, without ever sleeping a fixed time.
+server would, and let them go when it decides. It can also stop the page's
+clock, so that the page's timers fire only when the test moves the clock
+on. So it sets the order in which things happen, without ever sleeping a
+fixed time.
 
 These tests need Playwright's Chromium (python -m playwright install
 chromium), or BROWSER_PATH set to a Chromium binary. Without one they are
@@ -38,6 +40,7 @@ from playwright.sync_api import (
     ConsoleMessage,
     Locator,
     Page,
+    Request,
     expect,
     sync_playwright,
 )
@@ -72,6 +75,7 @@ LONG_WORD = {
 }
 STARTUP_SECONDS = 10
 HOLD_SECONDS = 30  # the longest an answer is held, should a test never let it go
+TYPING_PAUSE_MS = 1_000  # longer than the page waits after typing before it looks up titles
 
 
 @dataclass(frozen=True)
@@ -484,6 +488,67 @@ def test_escape_closes_the_suggestions(page):
     search_box.press("Escape")
     expect(page.get_by_role("listbox")).to_be_hidden()
     expect(search_box).to_have_attribute("aria-expanded", "false")
+
+
+def lookup_of(prefix: str) -> Callable[[Request], bool]:
+    """Whether a request asks for the titles that complete this prefix."""
+    return lambda request: f"/api/autocomplete?prefix={prefix}&" in request.url
+
+
+def stop_the_clock(page: Page) -> None:
+    """Stop the page's clock. Its timers, such as the pause it waits for
+    after typing, then fire only when the test moves the clock on."""
+    page.clock.install(time=0)
+    page.clock.pause_at(0)
+
+
+def test_escape_stops_the_lookup_about_to_start(page):
+    stop_the_clock(page)
+    box(page).press_sequentially("s")
+    page.clock.run_for(TYPING_PAUSE_MS)
+    expect(page.get_by_role("listbox", name="Titles")).to_be_visible()
+    box(page).press("e")
+    box(page).press("Escape")  # while the page waits for typing to pause
+    with page.expect_request(lambda request: "/api/autocomplete?" in request.url) as lookup:
+        page.clock.run_for(TYPING_PAUSE_MS)  # the pause ends: no lookup for "se" starts
+        box(page).press("x")
+        page.clock.run_for(TYPING_PAUSE_MS)
+    assert lookup_of("sex")(lookup.value)  # the next lookup is for what was typed next
+
+
+def test_escape_stops_the_lookup_on_its_way(page, answers):
+    box(page).press_sequentially("s")
+    listbox = page.get_by_role("listbox", name="Titles")
+    expect(listbox).to_be_visible()
+    with answers.held("/api/autocomplete", prefix="se"):
+        with page.expect_request(lookup_of("se")):
+            box(page).press("e")
+        with page.expect_event("requestfailed", lookup_of("se")):
+            box(page).press("Escape")  # its answer, let go after this, opens nothing
+    expect(listbox).to_be_hidden()
+
+
+def test_emptying_the_box_stops_the_lookup_at_once(page, answers):
+    stop_the_clock(page)  # a pause after typing ends only when the test says
+    with answers.held("/api/autocomplete", prefix="inv"):
+        with page.expect_request(lookup_of("inv")):
+            box(page).press_sequentially("inv")
+            page.clock.run_for(TYPING_PAUSE_MS)
+        with page.expect_event("requestfailed", lookup_of("inv")):
+            box(page).fill("")  # not after a pause, during which the answer could open the list
+    expect(page.get_by_role("listbox", name="Titles")).to_be_hidden()
+
+
+def test_going_back_stops_the_lookup_on_its_way(page, answers):
+    search(page, "bm25")
+    expect(hits(page).first.locator(".hit-title")).to_have_text("BM25 ranking function")
+    with answers.held("/api/autocomplete", prefix="inv"):
+        with page.expect_request(lookup_of("inv")):
+            box(page).fill("inv")
+        with page.expect_event("requestfailed", lookup_of("inv")):
+            page.go_back()  # to the start page, whose box is empty
+    expect(box(page)).to_have_value("")
+    expect(page.get_by_role("listbox", name="Titles")).to_be_hidden()
 
 
 # ---------- why a score, and whole documents ----------

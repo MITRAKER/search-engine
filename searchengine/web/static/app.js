@@ -69,6 +69,9 @@ function formState() {
 }
 
 function showState(state) {
+  // The box gets the URL's words, on Back and Forward too: titles looked up
+  // for what it held before must not open the list.
+  stopCompleting();
   input.value = state.q;
   form.elements.engine.value = state.engine;
   form.elements.ranker.value = state.ranker;
@@ -480,10 +483,6 @@ function choose(title) {
 
 async function complete() {
   const prefix = input.value;
-  if (!prefix.trim()) {
-    closeCompletions();
-    return;
-  }
   if (completeController) completeController.abort();
   completeController = new AbortController();
   let result;
@@ -514,9 +513,13 @@ async function complete() {
   input.setAttribute("aria-expanded", String(open));
 }
 
+// Each change waits for typing to pause. An emptied box stops completing at
+// once: the lookup on its way is for what the box held, and its answer would
+// open the list again.
 input.addEventListener("input", () => {
   window.clearTimeout(completeTimer);
-  completeTimer = window.setTimeout(complete, COMPLETE_DELAY_MS);
+  if (input.value.trim()) completeTimer = window.setTimeout(complete, COMPLETE_DELAY_MS);
+  else stopCompleting();
 });
 
 input.addEventListener("keydown", (event) => {
@@ -529,7 +532,7 @@ input.addEventListener("keydown", (event) => {
     moveSelection(-1);
   } else if (event.key === "Escape" && open) {
     event.preventDefault();
-    closeCompletions();
+    stopCompleting(); // a lookup still to come would open the list again
   } else if (event.key === "Enter" && open) {
     const selected = completions.querySelector('[aria-selected="true"]');
     if (selected) {

@@ -1394,7 +1394,9 @@ build step, so what you read in `static/` is what runs.
   goes to the first and Up to the last), Enter chooses one, Escape closes
   the list. `aria-activedescendant` names the title that a screen reader
   announces, so it goes when the list changes. Requests wait until typing
-  pauses for 120 ms (debouncing), and a title is chosen on `mousedown`,
+  pauses for 120 ms (debouncing). Escape, leaving the box, emptying it, and
+  Back or Forward cancel both that wait and a request on its way, so a late
+  answer cannot open the list again. A title is chosen on `mousedown`,
   before the input loses focus and closes the list.
 - **Accessible**: real `<button>`s and `<label>`s, a skip link past the
   header, a status line that screen readers announce (`aria-live`), and the
