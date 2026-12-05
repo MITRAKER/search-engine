@@ -86,9 +86,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     category filter with counts, "did you mean", titles completed as you
     type, why each result got its score (a repeated word once, with how many
     times it counts), each whole document, and both engines' rankings side
-    by side. A search is a URL, so it can be shared, and Back and Forward go
-    through earlier searches. It works with the keyboard alone, at phone
-    width, and in a dark color scheme.
+    by side, each score in the digits Elasticsearch writes. A search is a
+    URL, so it can be shared, and Back and Forward go through earlier
+    searches. It works with the keyboard alone, at phone width, where a
+    word too long for the screen breaks rather than widening the page, and
+    in a dark color scheme.
   - `GET /api/search`, `/api/autocomplete`, `/api/explain`,
     `/api/documents?id=` and `/api/health`, each over our engine or, with
     `engine=es`, Elasticsearch, and described at `/api/openapi.json`. Every

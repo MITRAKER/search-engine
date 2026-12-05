@@ -1452,9 +1452,10 @@ A search page shows text from documents, and any document may hold
    with **DNS rebinding**, a page on `evil.example` points its own name at
    127.0.0.1 and then reads your server as if it were its own origin. The
    server answers only requests whose `Host` header names it
-   (`TrustedHostMiddleware`): `localhost` and `127.0.0.1` by default, more
-   with `--allowed-host`. A rebound request still says `evil.example`, and
-   gets a 400.
+   (`TrustedHostMiddleware`): `localhost`, `127.0.0.1` and the address given
+   to `--host` by default, more with `--allowed-host`. An IPv6 address is
+   allowed as a browser writes it, in brackets: `[::1]`. A rebound request
+   still says `evil.example`, and gets a 400.
 4. **Listening on 127.0.0.1** by default, so other machines cannot reach it
    unless you choose `--host`.
 5. **Other headers**: `X-Content-Type-Options: nosniff` (a file is only ever
