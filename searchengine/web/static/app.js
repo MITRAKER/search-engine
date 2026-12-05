@@ -574,9 +574,13 @@ input.addEventListener("keydown", (event) => {
   } else if (event.key === "ArrowUp" && open) {
     event.preventDefault();
     moveSelection(-1);
-  } else if (event.key === "Escape" && open) {
-    event.preventDefault();
-    stopCompleting(); // a lookup still to come would open the list again
+  } else if (event.key === "Escape") {
+    // Escape closes the list and stops a lookup still to come, which would
+    // open it again, even when the list has not opened yet. Only an open
+    // list keeps the key for itself: otherwise the browser may also empty
+    // the search box, as it does on Escape.
+    if (open) event.preventDefault();
+    stopCompleting();
   } else if (event.key === "Enter" && open) {
     const selected = completions.querySelector('[aria-selected="true"]');
     if (selected) {

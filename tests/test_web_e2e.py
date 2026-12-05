@@ -626,6 +626,19 @@ def test_escape_stops_the_lookup_on_its_way(page, answers):
     expect(listbox).to_be_hidden()
 
 
+def test_escape_stops_the_lookup_before_the_list_opens(page):
+    stop_the_clock(page)
+    box(page).press_sequentially("inv")  # no list yet: the page waits for typing to pause
+    # Escape as a browser that keeps the box's words sends it. Chromium's own
+    # Escape empties a search box, and an emptied box stops the lookup too.
+    box(page).dispatch_event("keydown", {"key": "Escape"})
+    with page.expect_request(lambda request: "/api/autocomplete?" in request.url) as lookup:
+        page.clock.run_for(TYPING_PAUSE_MS)  # the pause ends: no lookup for "inv" starts
+        box(page).press("e")
+        page.clock.run_for(TYPING_PAUSE_MS)
+    assert lookup_of("inve")(lookup.value)  # the next lookup is for what was typed next
+
+
 def test_emptying_the_box_stops_the_lookup_at_once(page, answers):
     stop_the_clock(page)  # a pause after typing ends only when the test says
     with answers.held("/api/autocomplete", prefix="inv"):
