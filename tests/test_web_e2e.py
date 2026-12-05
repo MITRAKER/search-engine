@@ -739,6 +739,22 @@ def test_the_title_clicked_last_is_the_document_shown(page, answers):
     expect(page.locator("#document-title")).to_have_text("Phrase queries")
 
 
+def test_a_new_search_stops_the_document_on_its_way(page, answers):
+    def document(request: Request) -> bool:
+        return "/api/documents?id=1&" in request.url  # "Inverted index"
+
+    search(page, "inverted index")
+    with answers.held("/api/documents", id="1"):
+        with page.expect_request(document):
+            hits(page).first.get_by_role("button", name="Inverted index").click()
+        with page.expect_event("requestfailed", document):
+            search(page, "bm25")  # before the document has come
+        status = re.compile(r"^3 results from our engine")
+        expect(page.locator("#status")).to_have_text(status)
+    expect(page.locator("#document")).to_be_hidden()  # neither it nor an error is shown
+    expect(page.locator("#status")).to_have_text(status)
+
+
 def test_a_document_opens_whatever_its_id(page):
     search(page, "dots")
     hits(page).first.get_by_role("button", name="Two dots").click()

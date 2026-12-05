@@ -19,7 +19,7 @@ const status = $("status");
 
 let engines = new Set(["scratch"]); // the engines the server runs
 let searchController = null; // aborts a search when a newer one starts
-let documentController = null; // aborts a document when another title is clicked
+let documentController = null; // aborts a document when another title is clicked or the search changes
 let completeController = null;
 let completeTimer = 0;
 let shownSearch = null; // the URL's query (?q=...) whose search the page shows
@@ -601,6 +601,10 @@ async function go(state, replace = false) {
 }
 
 async function render() {
+  // A document asked for from the search shown before is no longer awaited:
+  // its answer must not open over the results of this one, nor its error
+  // take the place of their status.
+  if (documentController) documentController.abort();
   const state = readState();
   shownSearch = window.location.search;
   showState(state);

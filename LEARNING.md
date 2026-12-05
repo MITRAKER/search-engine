@@ -1390,7 +1390,8 @@ build step, so what you read in `static/` is what runs.
 - **Stale answers are dropped.** A new search aborts the one still running
   (`AbortController`), and so does going back to the start page, so a slow
   answer cannot overwrite a newer one. A click on a title aborts the
-  document asked for before it in the same way.
+  document asked for before it in the same way, and so does a new search
+  or a step Back or Forward.
 - **Autocomplete follows the ARIA combobox pattern**: the input has
   `role="combobox"`, `aria-expanded` and `aria-activedescendant`, the list
   `role="listbox"`. Arrow keys move through the titles (from the box, Down
