@@ -1,0 +1,23 @@
+{
+  "dataset": "BEIR SciFact test",
+  "documents": 5183,
+  "queries": 300,
+  "k": 10,
+  "python_version": "3.12.11",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "elasticsearch_version": "9.5.5",
+  "scratch": {
+    "ndcg@10": 0.6860193987039988,
+    "recall@10": 0.8164444444444444,
+    "median_ms": 42.88009999436326,
+    "p95_ms": 101.62849997868761,
+    "index_seconds": 13.573742499982473
+  },
+  "elasticsearch": {
+    "ndcg@10": 0.6860193987039988,
+    "recall@10": 0.8164444444444444,
+    "median_ms": 27.88295000209473,
+    "p95_ms": 72.83909997204319,
+    "index_seconds": 8.657703899953049
+  }
+}

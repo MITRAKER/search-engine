@@ -83,6 +83,28 @@ print(engine.suggest("elastisearch rankng"))  # elasticsearch ranking
 print(engine.autocomplete("inverted ind"))  # ['Inverted index']
 ```
 
+### Elasticsearch demo
+
+[Watch the 26-second screen recording](docs/search-engine-demo.mp4) to see the
+same query on both engines, title autocomplete, category filtering, and the
+SciFact benchmark results.
+
+```bash
+docker compose up -d --wait
+searchengine --es-url http://127.0.0.1:9200 "inverted index" -k 3
+searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"
+searchengine --es-url http://127.0.0.1:9200 --category indexing "index"
+```
+
+The CLI indexes the selected JSON Lines file in a temporary index for each run.
+For repeated requests, use `ElasticsearchIndex` from `searchengine.elasticsearch`
+and add the corpus once. The bundled Compose service is for loopback development.
+
+Both engines reached **0.6860 nDCG@10** and **0.8164 Recall@10** across 300
+judged SciFact queries. Median latency on the benchmark machine was **42.88 ms**
+from scratch and **27.88 ms** with Elasticsearch. See the [benchmark report](docs/scifact-benchmark.md)
+for the methodology, p95 latency, and commands to reproduce the comparison.
+
 ## Project status
 
 | Milestone | What | Status |
@@ -91,7 +113,7 @@ print(engine.autocomplete("inverted ind"))  # ['Inverted index']
 | 2 | From-scratch engine: analyzer, inverted index, BM25F, phrases, typos | ✅ |
 | 2b | Professional engineering: CI/CD, quality gates, NASA/JPL rules | ✅ |
 | 3 | Elasticsearch: analyzers, boosting, autocomplete, facets, parity tests | ✅ |
-| 4 | Evaluation on SciFact: nDCG@10, recall, latency, from scratch vs Elasticsearch | ⏳ |
+| 4 | Evaluation on SciFact: nDCG@10, recall, latency, from scratch vs Elasticsearch | ✅ |
 | 5 | Web UI and API | ⏳ |
 
 ## Engineering
@@ -126,12 +148,13 @@ searchengine/
   index.py       inverted index, BM25F and TF-IDF search, phrases, explain
   scoring.py     the ranking formulas
   spelling.py    edit distance and typo correction
+  elasticsearch.py  Elasticsearch index, search, autocomplete, and facets
   datasets.py    JSON Lines and SciFact loaders
   es_dsl.py      Elasticsearch settings and queries, built as plain data
   es_engine.py   the same engine on Elasticsearch
   cli.py         command line, for both engines
   data/          25-document sample dataset
-scripts/         JPL rule checker, golden-file recorder, release notes
+scripts/         SciFact benchmark, JPL rule checker, golden-file recorder, release notes
 tests/           unit, property-based, golden-file and integration tests
                  (Elasticsearch as the oracle)
 docs/            coding standard
