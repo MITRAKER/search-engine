@@ -1437,11 +1437,12 @@ A search page shows text from documents, and any document may hold
    markup: setting or adding to `innerHTML` or `outerHTML` (`=` or `+=`),
    `insertAdjacentHTML`, `document.write`, `createContextualFragment`,
    `setHTMLUnsafe`, `parseHTMLUnsafe`, `DOMParser`, or an iframe's `srcdoc`.
-   Browser tests search for a document full of markup, and check that none
-   of it became an element, wherever the page shows it: in the suggestions,
-   the results, the categories, the status line, the comparison and the
-   document's dialog. They check the page itself, so they also catch a way
-   the script check cannot see, such as `el["innerHTML"] = text`.
+   Browser tests search for a document with markup in its title, text,
+   category and id, and check that none of it became an element, wherever
+   the page shows it: in the suggestions, the results (a phrase marked in a
+   title holds markup too), the categories, the status line, the comparison
+   and the document's dialog. They check the page itself, so they also catch
+   a way the script check cannot see, such as `el["innerHTML"] = text`.
 2. **A strict Content-Security-Policy**: `script-src 'self'` and no
    `'unsafe-inline'`, so even injected markup could not run a script; the
    browser refuses it. Scripts, styles and images come only from this server,

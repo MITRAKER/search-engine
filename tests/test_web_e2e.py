@@ -64,7 +64,7 @@ pytestmark = pytest.mark.e2e
 # Text that would run, or turn into markup, if the page ever put a
 # document's text into it as HTML.
 HOSTILE = {
-    "id": "evil",
+    "id": "<b>evil</b>",
     "title": "<img src=x onerror=\"document.title='pwned'\">Hostile <b>title</b>",
     "body": "<script>document.title = 'pwned'</script> A hostile body.",
     "category": "<i>tests</i>",
@@ -768,6 +768,15 @@ def test_a_documents_markup_is_shown_as_text_and_never_runs(page):
     # Wherever the page shows the document's text: the results, the categories,
     # the status line, which repeats the chosen one, and the dialog.
     expect(page.locator(":is(main, #document) :is(img, b, i, script)")).to_have_count(0)
+    expect(page).to_have_title("Search engine")
+
+
+def test_markup_inside_a_marked_phrase_is_shown_as_text(page):
+    # Our engine marks a quoted phrase as one piece, from its first word to its
+    # last, so the mark holds whatever lies between them, markup included.
+    search(page, '"hostile b title"')
+    expect(hits(page).first.locator(".hit-title mark")).to_have_text(["Hostile <b>title"])
+    expect(page.locator("main :is(img, b, i, script)")).to_have_count(0)
     expect(page).to_have_title("Search engine")
 
 
