@@ -441,6 +441,35 @@ def test_titles_are_suggested_and_chosen_with_the_keyboard(page):
     expect(page).to_have_url(re.compile(r"\?q=Inverted\+index$"))
 
 
+SE_TITLES = [  # the titles suggested for "se", in their order
+    "Hybrid search",
+    "Vector search",
+    "Faceted search",
+    "Caching search results",
+    "Search engine optimization",
+]
+
+
+def test_arrow_up_from_the_box_goes_to_the_last_title(page):
+    box(page).press_sequentially("se")
+    options = page.get_by_role("listbox", name="Titles").get_by_role("option")
+    expect(options).to_have_text(SE_TITLES)
+    box(page).press("ArrowUp")
+    expect(options.last).to_have_attribute("aria-selected", "true")
+    expect(box(page)).to_have_attribute("aria-activedescendant", "completion-4")
+
+
+def test_typing_on_drops_the_title_that_was_active(page):
+    box(page).press_sequentially("s")
+    options = page.get_by_role("listbox", name="Titles").get_by_role("option")
+    expect(options.first).to_be_visible()
+    box(page).press("ArrowDown")
+    expect(box(page)).to_have_attribute("aria-activedescendant", "completion-0")
+    box(page).press("e")
+    expect(options).to_have_text(SE_TITLES)  # new titles, none of them chosen yet
+    expect(box(page)).not_to_have_attribute("aria-activedescendant", re.compile(".*"))
+
+
 def test_a_suggestion_is_chosen_with_the_mouse(page):
     box(page).press_sequentially("bm")
     page.get_by_role("option", name="BM25 ranking function").click()

@@ -1390,10 +1390,12 @@ build step, so what you read in `static/` is what runs.
   answer cannot overwrite a newer one.
 - **Autocomplete follows the ARIA combobox pattern**: the input has
   `role="combobox"`, `aria-expanded` and `aria-activedescendant`, the list
-  `role="listbox"`. Arrow keys move through the titles, Enter chooses one,
-  Escape closes the list. Requests wait until typing pauses for 120 ms
-  (debouncing), and a title is chosen on `mousedown`, before the input loses
-  focus and closes the list.
+  `role="listbox"`. Arrow keys move through the titles (from the box, Down
+  goes to the first and Up to the last), Enter chooses one, Escape closes
+  the list. `aria-activedescendant` names the title that a screen reader
+  announces, so it goes when the list changes. Requests wait until typing
+  pauses for 120 ms (debouncing), and a title is chosen on `mousedown`,
+  before the input loses focus and closes the list.
 - **Accessible**: real `<button>`s and `<label>`s, a skip link past the
   header, a status line that screen readers announce (`aria-live`), and the
   explanation as a table with column headers.

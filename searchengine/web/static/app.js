@@ -457,7 +457,9 @@ function moveSelection(step) {
   const all = options();
   if (!all.length) return;
   const current = all.findIndex((option) => option.getAttribute("aria-selected") === "true");
-  const next = (current + step + all.length) % all.length;
+  // From the box, Down goes to the first title and Up to the last one.
+  const first = step > 0 ? 0 : all.length - 1;
+  const next = current < 0 ? first : (current + step + all.length) % all.length;
   all.forEach((option, index) => option.setAttribute("aria-selected", String(index === next)));
   input.setAttribute("aria-activedescendant", all[next].id);
   all[next].scrollIntoView({ block: "nearest" });
@@ -493,6 +495,7 @@ async function complete() {
     return;
   }
   clear(completions);
+  input.removeAttribute("aria-activedescendant"); // the active title is gone with the list
   result.completions.forEach((title, index) => {
     const option = document.createElement("li");
     option.id = `completion-${index}`;
