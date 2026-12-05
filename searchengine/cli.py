@@ -64,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _check_es_url(parser: argparse.ArgumentParser, url: str) -> None:
+def check_es_url(parser: argparse.ArgumentParser, url: str) -> None:
     """Refuse a URL that is not plain http(s)://host[:port][/path].
 
     Credentials in a URL would show in the process list and the shell history.
@@ -89,7 +89,7 @@ def _check_es_arguments(parser: argparse.ArgumentParser, args: argparse.Namespac
     if args.engine == "scratch" and used:
         parser.error("--es-url, --index, --reindex, --category and --autocomplete need --engine es")
     if args.es_url is not None:
-        _check_es_url(parser, args.es_url)
+        check_es_url(parser, args.es_url)
     if args.autocomplete and (args.category is not None or args.explain or args.fuzzy):
         parser.error("--autocomplete cannot be used with --category, --explain or --fuzzy")
     if args.autocomplete and args.k > MAX_AUTOCOMPLETE:
@@ -198,7 +198,7 @@ def _use_elasticsearch(
         engine.search_body(args.query, k=args.k, options=options, category=args.category)
     documents = engine.check_documents(load_jsonl(args.data)) if args.reindex else None
     if engine.create_index(recreate=args.reindex):
-        _fill(engine, load_jsonl(args.data) if documents is None else documents)
+        fill_index(engine, load_jsonl(args.data) if documents is None else documents)
     if args.autocomplete:
         for title in engine.autocomplete(args.query, k=args.k):
             print(title)
@@ -206,7 +206,8 @@ def _use_elasticsearch(
         _print_es_results(engine, args, options)
 
 
-def _fill(engine: ElasticsearchEngine, documents: Iterable[Mapping[str, Any]]) -> None:
+def fill_index(engine: ElasticsearchEngine, documents: Iterable[Mapping[str, Any]]) -> None:
+    """Load the documents into a new index, or delete it if the load fails."""
     try:
         engine.index_documents(documents)
     except BaseException:

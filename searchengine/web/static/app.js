@@ -1,0 +1,603 @@
+// The search page: it talks to the JSON API (/api/...) and draws the results.
+//
+// Safety rule: text from the server goes into the page with textContent or
+// createTextNode, never with innerHTML. A document holding "<script>" is
+// shown as those characters and never runs. Matches come as segments
+// ({text, match}), and a match becomes a <mark> element built here.
+//
+// The search lives in the address bar (?q=...&engine=...), so a search can be
+// bookmarked or shared, and the browser's Back button works.
+
+const PAGE_SIZE = 10;
+const COMPLETE_DELAY_MS = 120;
+
+const $ = (id) => document.getElementById(id);
+const form = $("search-form");
+const input = $("q");
+const completions = $("completions");
+const status = $("status");
+
+let engines = new Set(["scratch"]); // the engines the server runs
+let searchController = null; // aborts a search when a newer one starts
+let completeController = null;
+let completeTimer = 0;
+
+// ---------- the state of the page, kept in the URL ----------
+
+function readState() {
+  const params = new URLSearchParams(window.location.search);
+  const page = Number.parseInt(params.get("page") || "1", 10);
+  return {
+    q: params.get("q") || "",
+    engine: params.get("engine") === "es" ? "es" : "scratch",
+    ranker: params.get("ranker") === "tfidf" ? "tfidf" : "bm25",
+    mode: params.get("mode") === "and" ? "and" : "or",
+    fuzzy: params.get("fuzzy") === "true",
+    category: params.get("category") || "",
+    page: Number.isInteger(page) && page > 0 ? page : 1,
+    view: params.get("view") === "compare" ? "compare" : "results",
+  };
+}
+
+function writeState(state, replace = false) {
+  const params = new URLSearchParams();
+  params.set("q", state.q);
+  if (state.engine !== "scratch") params.set("engine", state.engine);
+  if (state.ranker !== "bm25") params.set("ranker", state.ranker);
+  if (state.mode !== "or") params.set("mode", state.mode);
+  if (state.fuzzy) params.set("fuzzy", "true");
+  if (state.category) params.set("category", state.category);
+  if (state.page > 1) params.set("page", String(state.page));
+  if (state.view !== "results") params.set("view", state.view);
+  const url = `${window.location.pathname}?${params}`;
+  if (replace) window.history.replaceState(null, "", url);
+  else window.history.pushState(null, "", url);
+}
+
+function formState() {
+  const data = new FormData(form);
+  return {
+    q: input.value.trim(),
+    engine: data.get("engine") === "es" ? "es" : "scratch",
+    ranker: data.get("ranker") === "tfidf" ? "tfidf" : "bm25",
+    mode: data.get("mode") === "and" ? "and" : "or",
+    fuzzy: data.get("fuzzy") === "true",
+    category: "",
+    page: 1,
+    view: $("show-compare").getAttribute("aria-pressed") === "true" ? "compare" : "results",
+  };
+}
+
+function showState(state) {
+  input.value = state.q;
+  form.elements.engine.value = state.engine;
+  form.elements.ranker.value = state.ranker;
+  form.elements.mode.value = state.mode;
+  form.elements.fuzzy.checked = state.fuzzy;
+  $("show-results").setAttribute("aria-pressed", String(state.view === "results"));
+  $("show-compare").setAttribute("aria-pressed", String(state.view === "compare"));
+  updateOptions();
+}
+
+// Elasticsearch ranks with BM25 only.
+function updateOptions() {
+  const tfidf = form.elements.ranker.querySelector('option[value="tfidf"]');
+  const onEs = form.elements.engine.value === "es";
+  tfidf.disabled = onEs;
+  if (onEs) form.elements.ranker.value = "bm25";
+}
+
+// ---------- talking to the API ----------
+
+async function api(path, params, signal) {
+  const response = await fetch(`${path}?${new URLSearchParams(params)}`, {
+    signal,
+    headers: { Accept: "application/json" },
+  });
+  let body = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null; // not JSON: say what the status was
+  }
+  if (!response.ok || body === null) {
+    // FastAPI sends {"detail": "..."}, or a list of problems for a bad parameter.
+    const detail = Array.isArray(body?.detail)
+      ? body.detail.map((problem) => problem.msg).join("; ")
+      : body?.detail;
+    throw new Error(detail || `the server answered ${response.status}`);
+  }
+  return body;
+}
+
+function searchParams(state, overrides = {}) {
+  const params = {
+    q: state.q,
+    engine: state.engine,
+    ranker: state.ranker,
+    mode: state.mode,
+    fuzzy: String(state.fuzzy),
+    page: String(state.page),
+    size: String(PAGE_SIZE),
+  };
+  if (state.category) params.category = state.category;
+  return { ...params, ...overrides };
+}
+
+// ---------- drawing ----------
+
+function clear(element) {
+  element.replaceChildren();
+}
+
+// Text with its matches marked: <mark> elements, built from plain text.
+function appendSegments(parent, segments) {
+  for (const segment of segments) {
+    if (segment.match) {
+      const mark = document.createElement("mark");
+      mark.textContent = segment.text;
+      parent.append(mark);
+    } else {
+      parent.append(document.createTextNode(segment.text));
+    }
+  }
+}
+
+function formatScore(score) {
+  return score.toFixed(3);
+}
+
+// A 32-bit score in the fewest digits that tell it apart from its
+// neighbors, as Elasticsearch writes it: 2.479618, not 2.4796180725097656.
+function exactScore(score) {
+  for (let digits = 1; digits <= 9; digits += 1) {
+    const shown = Number(score.toPrecision(digits));
+    if (Math.fround(shown) === score) return shown.toString();
+  }
+  return score.toString();
+}
+
+function engineName(engine) {
+  return engine === "es" ? "Elasticsearch" : "our engine";
+}
+
+function showError(error) {
+  status.textContent = `Sorry: ${error.message}.`;
+  status.classList.add("error");
+}
+
+function showStatus(text) {
+  status.textContent = text;
+  status.classList.remove("error");
+}
+
+function drawFacets(state, facets) {
+  const list = $("facets");
+  clear(list);
+  const all = facetButton("All categories", null, state.category === "");
+  all.addEventListener("click", () => go({ ...state, category: "", page: 1 }));
+  list.append(all);
+  for (const facet of facets) {
+    const item = facetButton(facet.category, facet.count, facet.category === state.category);
+    item.addEventListener("click", () => go({ ...state, category: facet.category, page: 1 }));
+    list.append(item);
+  }
+}
+
+function facetButton(label, count, current) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "facet";
+  button.setAttribute("aria-pressed", String(current));
+  const name = document.createElement("span");
+  name.textContent = label;
+  button.append(name);
+  if (count !== null) {
+    const number = document.createElement("span");
+    number.className = "count";
+    number.textContent = String(count);
+    button.append(number);
+  }
+  item.append(button);
+  return item;
+}
+
+function drawHit(state, hit) {
+  const item = $("hit-template").content.firstElementChild.cloneNode(true);
+  const title = item.querySelector(".open-document");
+  appendSegments(title, hit.title.length ? hit.title : [{ text: `Document ${hit.id}`, match: false }]);
+  title.addEventListener("click", () => openDocument(state.engine, hit.id));
+  appendSegments(item.querySelector(".snippet"), hit.snippet);
+  item.querySelector(".score").textContent = `score ${formatScore(hit.score)}`;
+  item.querySelector(".category").textContent = hit.category || "";
+  item.querySelector(".doc-id").textContent = `id ${hit.id}`;
+  const details = item.querySelector(".explain");
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) {
+      details.dataset.loaded = "true";
+      explain(state, hit.id, details.querySelector(".explanation"));
+    }
+  });
+  return item;
+}
+
+function drawPager(state, total) {
+  const pages = Math.ceil(Math.min(total, 1000) / PAGE_SIZE);
+  const pager = $("pager");
+  pager.hidden = pages <= 1;
+  $("page-number").textContent = `Page ${state.page} of ${pages}`;
+  $("previous").disabled = state.page <= 1;
+  $("next").disabled = state.page >= pages;
+  $("previous").onclick = () => go({ ...state, page: state.page - 1 });
+  $("next").onclick = () => go({ ...state, page: state.page + 1 });
+}
+
+function drawSuggestion(state, suggestion) {
+  const box = $("did-you-mean");
+  box.hidden = !suggestion;
+  if (suggestion) {
+    const button = $("suggestion");
+    button.textContent = suggestion;
+    button.onclick = () => go({ ...state, q: suggestion, page: 1, category: "" });
+  }
+}
+
+// ---------- the two views ----------
+
+async function showResults(state) {
+  $("compare-view").hidden = true;
+  if (searchController) searchController.abort();
+  searchController = new AbortController();
+  showStatus("Searching…");
+  let result;
+  try {
+    result = await api("/api/search", searchParams(state), searchController.signal);
+  } catch (error) {
+    if (error.name !== "AbortError") showError(error);
+    return;
+  }
+  const shown = { 0: "No results", 1: "1 result" }[result.total] || `${result.total} results`;
+  const where = state.category ? ` in ${state.category}` : "";
+  showStatus(`${shown}${where} from ${engineName(state.engine)}, in ${result.took_ms.toFixed(1)} ms.`);
+  drawSuggestion(state, result.suggestion);
+  drawFacets(state, result.facets);
+  document.querySelector(".facets").hidden = result.facets.length === 0;
+  const hits = $("hits");
+  clear(hits);
+  if (result.total === 0) {
+    const tip = document.createElement("li");
+    tip.className = "no-results";
+    tip.textContent =
+      "No document holds these words. Try other words, match any word instead of " +
+      "every word, or turn on Fix typos.";
+    hits.append(tip);
+  }
+  hits.start = (state.page - 1) * PAGE_SIZE + 1;
+  for (const hit of result.hits) hits.append(drawHit(state, hit));
+  drawPager(state, result.total);
+  $("results-view").hidden = false;
+}
+
+async function showComparison(state) {
+  $("results-view").hidden = true;
+  $("did-you-mean").hidden = true;
+  if (searchController) searchController.abort();
+  searchController = new AbortController();
+  const signal = searchController.signal;
+  if (!engines.has("es")) {
+    showStatus("This server runs our engine only: start it with --es to compare.");
+    return;
+  }
+  showStatus("Asking both engines…");
+  // BM25F on both: Elasticsearch has no TF-IDF. The category filter stays off.
+  const common = { ranker: "bm25", page: "1", category: undefined };
+  let ours, theirs;
+  try {
+    [ours, theirs] = await Promise.all([
+      api("/api/search", clean(searchParams(state, { ...common, engine: "scratch" })), signal),
+      api("/api/search", clean(searchParams(state, { ...common, engine: "es" })), signal),
+    ]);
+  } catch (error) {
+    if (error.name !== "AbortError") showError(error);
+    return;
+  }
+  showStatus(
+    `Our engine: ${ours.total} results in ${ours.took_ms.toFixed(1)} ms. ` +
+      `Elasticsearch: ${theirs.total} in ${theirs.took_ms.toFixed(1)} ms.`,
+  );
+  drawComparison(ours.hits, theirs.hits);
+  $("compare-view").hidden = false;
+}
+
+function clean(params) {
+  return Object.fromEntries(Object.entries(params).filter(([, value]) => value !== undefined));
+}
+
+function drawComparison(ours, theirs) {
+  let same = 0;
+  for (let rank = 0; rank < Math.max(ours.length, theirs.length); rank += 1) {
+    const a = ours[rank];
+    const b = theirs[rank];
+    if (a && b && a.id === b.id && a.score === b.score) same += 1;
+  }
+  const verdict = $("verdict");
+  const count = Math.max(ours.length, theirs.length);
+  if (count === 0) {
+    verdict.textContent = "Neither engine found anything.";
+  } else if (same === count) {
+    verdict.textContent =
+      `Both engines return the same ${count} documents, in the same order, ` +
+      "with exactly the same scores.";
+  } else {
+    verdict.textContent = `${count - same} of ${count} places differ: they are highlighted.`;
+  }
+  verdict.classList.toggle("differs", count > 0 && same !== count);
+  drawRanking($("compare-scratch"), ours, theirs);
+  drawRanking($("compare-es"), theirs, ours);
+}
+
+function drawRanking(list, hits, others) {
+  clear(list);
+  hits.forEach((hit, rank) => {
+    const item = document.createElement("li");
+    const other = others[rank];
+    if (!other || other.id !== hit.id || other.score !== hit.score) item.className = "differs";
+    const title = document.createElement("span");
+    title.className = "title";
+    appendSegments(title, hit.title.length ? hit.title : [{ text: `Document ${hit.id}`, match: false }]);
+    const score = document.createElement("span");
+    score.className = "score";
+    score.textContent = exactScore(hit.score);
+    item.append(title, score);
+    list.append(item);
+  });
+}
+
+// ---------- explanations and documents ----------
+
+async function explain(state, id, box) {
+  const params = {
+    q: state.q,
+    id,
+    engine: state.engine,
+    ranker: state.ranker,
+    mode: state.mode,
+    fuzzy: String(state.fuzzy),
+  };
+  try {
+    const result = await api("/api/explain", params);
+    clear(box);
+    if (!result.matched) {
+      box.textContent = "This document does not match the query.";
+    } else if (result.parts.length) {
+      box.append(explanationTable(result));
+    } else {
+      const pre = document.createElement("pre");
+      pre.textContent = result.lines.join("\n");
+      box.append(pre);
+    }
+  } catch (error) {
+    box.textContent = `Sorry: ${error.message}.`;
+  }
+}
+
+function explanationTable(result) {
+  const table = document.createElement("table");
+  const caption = document.createElement("caption");
+  caption.textContent = `The score, ${formatScore(result.score)}, adds up one part per word or phrase:`;
+  table.append(caption);
+  const head = table.createTHead().insertRow();
+  for (const label of ["Word", "idf (rarity)", "tf (weighted count)", "Part"]) {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.textContent = label;
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const part of result.parts) {
+    const row = body.insertRow();
+    // A word the query holds several times counts that many times.
+    const times = part.boost > 1 ? ` \u00d7${part.boost}` : "";
+    row.insertCell().textContent = part.terms.join(" ") + times;
+    row.insertCell().textContent = part.idf.toFixed(3);
+    row.insertCell().textContent = String(Number(part.tf.toPrecision(6)));
+    row.insertCell().textContent = part.score.toFixed(3);
+  }
+  return table;
+}
+
+async function openDocument(engine, id) {
+  const dialog = $("document");
+  try {
+    const doc = await api(`/api/documents/${encodeURIComponent(id)}`, { engine });
+    $("document-title").textContent = doc.fields.title || `Document ${doc.id}`;
+    const meta = [`id ${doc.id}`];
+    if (doc.fields.category) meta.push(doc.fields.category);
+    $("document-meta").textContent = meta.join(" · ");
+    const text = $("document-text");
+    clear(text);
+    for (const [name, value] of Object.entries(doc.fields)) {
+      if (["id", "title", "category"].includes(name)) continue;
+      const paragraph = document.createElement("p");
+      paragraph.textContent = value;
+      text.append(paragraph);
+    }
+    dialog.showModal();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+// ---------- autocomplete (the ARIA combobox pattern) ----------
+
+function options() {
+  return Array.from(completions.querySelectorAll('[role="option"]'));
+}
+
+function closeCompletions() {
+  completions.hidden = true;
+  clear(completions);
+  input.setAttribute("aria-expanded", "false");
+  input.removeAttribute("aria-activedescendant");
+}
+
+function moveSelection(step) {
+  const all = options();
+  if (!all.length) return;
+  const current = all.findIndex((option) => option.getAttribute("aria-selected") === "true");
+  const next = (current + step + all.length) % all.length;
+  all.forEach((option, index) => option.setAttribute("aria-selected", String(index === next)));
+  input.setAttribute("aria-activedescendant", all[next].id);
+  all[next].scrollIntoView({ block: "nearest" });
+}
+
+function stopCompleting() {
+  window.clearTimeout(completeTimer);
+  if (completeController) completeController.abort();
+  closeCompletions();
+}
+
+function choose(title) {
+  stopCompleting();
+  input.value = title;
+  closeCompletions();
+  form.requestSubmit();
+}
+
+async function complete() {
+  const prefix = input.value;
+  if (!prefix.trim()) {
+    closeCompletions();
+    return;
+  }
+  if (completeController) completeController.abort();
+  completeController = new AbortController();
+  let result;
+  try {
+    const engine = form.elements.engine.value;
+    result = await api("/api/autocomplete", { prefix, engine }, completeController.signal);
+  } catch {
+    closeCompletions(); // a suggestion is a convenience: fail quietly
+    return;
+  }
+  clear(completions);
+  result.completions.forEach((title, index) => {
+    const option = document.createElement("li");
+    option.id = `completion-${index}`;
+    option.setAttribute("role", "option");
+    option.setAttribute("aria-selected", "false");
+    option.textContent = title;
+    // mousedown, not click: it fires before the input loses focus.
+    option.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+      choose(title);
+    });
+    completions.append(option);
+  });
+  const open = result.completions.length > 0 && document.activeElement === input;
+  completions.hidden = !open;
+  input.setAttribute("aria-expanded", String(open));
+}
+
+input.addEventListener("input", () => {
+  window.clearTimeout(completeTimer);
+  completeTimer = window.setTimeout(complete, COMPLETE_DELAY_MS);
+});
+
+input.addEventListener("keydown", (event) => {
+  const open = !completions.hidden;
+  if (event.key === "ArrowDown" && open) {
+    event.preventDefault();
+    moveSelection(1);
+  } else if (event.key === "ArrowUp" && open) {
+    event.preventDefault();
+    moveSelection(-1);
+  } else if (event.key === "Escape" && open) {
+    event.preventDefault();
+    closeCompletions();
+  } else if (event.key === "Enter" && open) {
+    const selected = completions.querySelector('[aria-selected="true"]');
+    if (selected) {
+      event.preventDefault();
+      choose(selected.textContent);
+    }
+  }
+});
+
+input.addEventListener("blur", stopCompleting);
+
+// ---------- wiring ----------
+
+async function go(state, replace = false) {
+  if (!state.q) return;
+  writeState(state, replace);
+  await render();
+}
+
+async function render() {
+  const state = readState();
+  showState(state);
+  if (!state.q) return;
+  $("intro").hidden = true;
+  if (state.view === "compare") await showComparison(state);
+  else await showResults(state);
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  stopCompleting();
+  go(formState());
+});
+
+for (const name of ["engine", "ranker", "mode", "fuzzy"]) {
+  for (const control of form.querySelectorAll(`[name="${name}"]`)) {
+    control.addEventListener("change", () => {
+      updateOptions();
+      if (input.value.trim()) go(formState());
+    });
+  }
+}
+
+$("show-results").addEventListener("click", () => {
+  $("show-results").setAttribute("aria-pressed", "true");
+  $("show-compare").setAttribute("aria-pressed", "false");
+  if (input.value.trim()) go({ ...readState(), ...formState(), view: "results" });
+});
+
+$("show-compare").addEventListener("click", () => {
+  $("show-results").setAttribute("aria-pressed", "false");
+  $("show-compare").setAttribute("aria-pressed", "true");
+  if (input.value.trim()) go({ ...formState(), view: "compare" });
+});
+
+for (const button of document.querySelectorAll(".example")) {
+  button.addEventListener("click", () => {
+    go({ ...formState(), q: button.dataset.query, fuzzy: button.dataset.fuzzy === "true" });
+  });
+}
+
+window.addEventListener("popstate", render);
+
+async function start() {
+  try {
+    const health = await api("/api/health", {});
+    engines = new Set(health.engines.filter((e) => e.available).map((e) => e.name));
+    $("engines-info").textContent = health.engines
+      .map((e) => `${engineName(e.name)}: ${e.available ? `${e.documents} documents` : "down"}`)
+      .join(" · ");
+  } catch (error) {
+    showError(error);
+  }
+  const esRadio = form.querySelector('input[name="engine"][value="es"]');
+  esRadio.disabled = !engines.has("es");
+  $("engine-es-label").classList.toggle("unavailable", !engines.has("es"));
+  $("show-compare").disabled = !engines.has("es");
+  if (!engines.has("es")) {
+    $("engine-es-label").title = "Start the server with --es to search Elasticsearch too";
+    $("show-compare").title = "Start the server with --es to compare the engines";
+  }
+  await render();
+}
+
+start();
