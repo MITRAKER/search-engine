@@ -17,6 +17,7 @@ import math
 import struct
 from array import array
 from collections.abc import Iterable, Mapping, Sequence
+from fractions import Fraction
 from typing import Final
 
 # Elasticsearch's defaults for BM25.
@@ -106,7 +107,7 @@ def _lucene_weighted_length(lengths: Mapping[str, int], weights: Mapping[str, fl
     """``lucene_weighted_length`` without its checks."""
     total = 0.0
     for field in sorted(weights):
-        weighted = _float32(_float32(weights[field]) * _lucene_length(lengths[field]))
+        weighted = _float32(_from_text32(weights[field]) * _lucene_length(lengths[field]))
         total = _float32(total + weighted)
     return _lucene_round(total)
 
@@ -198,6 +199,31 @@ def _float32_all(values: Iterable[float]) -> list[float]:
     return array("f", values).tolist()
 
 
+def _from_text32(value: float) -> float:
+    """The 32-bit float that Java's ``Float.parseFloat`` reads from ``repr(value)``.
+
+    Elasticsearch gets k1, b and the field weights as decimal text (the
+    shortest one that reads back as the 64-bit float), and rounds that text
+    to 32 bits in one step. ``_float32`` rounds the 64-bit float instead.
+    Both agree unless the 64-bit float lies exactly halfway between two
+    32-bit floats: the text is then a little above or below halfway, or
+    exactly on it, and decides. For values >= 0, such as k1, b and weights.
+    """
+    value = float(value)
+    single = _float32(value)
+    if single == value:
+        return single
+    bits = struct.unpack("<I", struct.pack("<f", single))[0]
+    neighbour = bits + 1 if value > single else bits - 1
+    other: float = struct.unpack("<f", struct.pack("<I", neighbour))[0]
+    if 2 * value != single + other:  # exact in 64 bits: not halfway
+        return single
+    text, halfway = Fraction(repr(value)), Fraction(value)
+    if text == halfway:
+        return single  # halfway in the text too: ties to even, as Java does
+    return max(single, other) if text > halfway else min(single, other)
+
+
 def _lucene_idf(n: int, dfs: Sequence[int]) -> float:
     """A term's idf, or a phrase's, as Lucene computes it.
 
@@ -207,13 +233,16 @@ def _lucene_idf(n: int, dfs: Sequence[int]) -> float:
     return _float32(sum(_float32(bm25_idf(n, df)) for df in dfs))
 
 
-def _lucene_weight(idf: float, k1: float) -> float:
-    """The most a clause can score: (1 + k1) * idf, in 32-bit floats.
+def _lucene_weight(idf: float, k1: float, boost: int = 1) -> float:
+    """The most a clause can score: boost * (1 + k1) * idf, in 32-bit floats.
 
-    Elasticsearch's BM25 (its LegacyBM25Similarity) passes 1 + k1 to Lucene
-    as a boost, which multiplies the idf: its ``_explain`` shows "boost 2.2".
+    Elasticsearch's BM25 (its LegacyBM25Similarity) multiplies the clause's
+    boost by 1 + k1, and Lucene multiplies the idf by the product: its
+    ``_explain`` shows "boost 2.2". The boost is 1 unless the query repeats a
+    term: Lucene merges "index index index" into one clause with boost 3,
+    and shows "boost 6.6000004", the 32-bit float of 3 * 2.2.
     """
-    return _float32(_float32(1 + _float32(k1)) * idf)
+    return _float32(_float32(boost * _float32(1 + _from_text32(k1))) * idf)
 
 
 def _lucene_weighted_lengths(
@@ -227,7 +256,7 @@ def _lucene_weighted_lengths(
     """
     totals = [0.0] * len(columns[0])
     for column, weight in zip(columns, weights, strict=True):
-        weight32 = _float32(weight)
+        weight32 = _from_text32(weight)
         weighted = array("f", [weight32 * _lucene_length(length) for length in column])
         totals = _float32_all([total + part for total, part in zip(totals, weighted, strict=True)])
     return [_lucene_round(total) for total in totals]
@@ -242,7 +271,7 @@ def _lucene_norm_inverses(lengths: Sequence[int], avgdl: float, k1: float, b: fl
     is 0 (k1 = 0, or b = 1 and a length of 0), Java's division gives
     infinity, and the clause then scores its whole weight.
     """
-    k1, b = _float32(k1), _float32(b)
+    k1, b = _from_text32(k1), _from_text32(b)
     keep = _float32(1 - b)
     scaled = array("f", [b * length for length in array("f", lengths)])
     shares = array("f", [value / avgdl for value in scaled])
@@ -264,7 +293,7 @@ def _lucene_freqs(counts: Sequence[Sequence[int]], weights: Sequence[float]) -> 
     """
     freqs = [0.0] * len(counts[0])
     for column, weight in zip(counts, weights, strict=True):
-        weight32 = _float32(weight)
+        weight32 = _from_text32(weight)
         weighted = array("f", [weight32 * count for count in column])
         freqs = _float32_all([freq + part for freq, part in zip(freqs, weighted, strict=True)])
     return freqs
@@ -325,5 +354,5 @@ def lucene_weighted_total(totals: Mapping[str, int], weights: Mapping[str, float
         raise ValueError("total lengths must be ints >= 0")
     total = 0
     for field in sorted(weights):
-        total = math.floor(total + _float32(weights[field]) * totals[field])
+        total = math.floor(total + _from_text32(weights[field]) * totals[field])
     return total

@@ -112,6 +112,11 @@ def make_cases() -> list[dict[str, Any]]:
     for query in ("search engine", "rank score latency", "fuzzy stem suggest highlight"):
         cases.append({"query": query, "weights": dict(WEIGHTINGS[0]), "mode": "or"})
         cases.append({"query": query, "weights": dict(WEIGHTINGS[3]), "mode": "and"})
+    # Lucene merges a repeated term into one clause, boosted by its count
+    # (index^3). In 32-bit floats that differs from adding up the copies.
+    for query in ("search search search", "rank ranked ranking engine", "lucene " * 5):
+        cases.append({"query": query.strip(), "weights": dict(WEIGHTINGS[0]), "mode": "or"})
+        cases.append({"query": query.strip(), "weights": dict(WEIGHTINGS[3]), "mode": "and"})
     phrases = ('"search engine"', '"index rank"', '"search the engine"', '"search engine index"')
     for query in phrases:
         cases.append({"query": query, "weights": {"body": 1.0}, "mode": "or"})

@@ -136,7 +136,7 @@ def _run_scratch(args: argparse.Namespace, options: SearchOptions) -> None:
         print(f"{rank}. [{hit.score:6.3f}] {hit.title}  (id={hit.doc_id})")
         if args.explain:
             for part in index.explain(args.query, hit.doc_id, options=options):
-                terms = " ".join(part.terms)
+                terms = " ".join(part.terms) + (f" x{part.boost}" if part.boost > 1 else "")
                 print(f"      {terms:<24} idf={part.idf:.3f}  tf={part.tf:g}  -> {part.score:.3f}")
 
 

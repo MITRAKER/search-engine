@@ -10,6 +10,7 @@ from searchengine.scoring import (
     MAX_FIELD_WEIGHT,
     MAX_K1,
     MIN_FIELD_WEIGHT,
+    _from_text32,
     _lucene_bm25,
     _lucene_freqs,
     _lucene_idf,
@@ -295,6 +296,42 @@ def test_the_weight_is_idf_times_one_plus_k1():
     idf = float32(1.1143606)
     assert _lucene_weight(idf, 1.2) == float32(float32(2.2) * idf)
     assert _lucene_weight(idf, 0.0) == idf
+
+
+def test_a_boost_multiplies_one_plus_k1_before_the_idf():
+    """Lucene merges a word that a query holds 3 times into one clause with
+    boost 3: Elasticsearch's _explain shows "boost 6.6000004", 3 * 2.2 in 32 bits."""
+    idf = float32(1.3862944)
+    assert float32(3 * float32(2.2)) == float32(6.6000004)
+    assert _lucene_weight(idf, 1.2, 3) == float32(float32(6.6000004) * idf)
+    assert _lucene_weight(idf, 1.2, 1) == _lucene_weight(idf, 1.2)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (1.2, float32(1.2)),  # not halfway: the same as float32
+        (1 + 2**-24, 1 + 2**-23),  # text "1.0000000596046448": above halfway, up
+        (1 + 3 * 2**-24, 1 + 2**-23),  # text "1.0000001788139343": below halfway, down
+        (16777217.0, 16777216.0),  # text exactly halfway: ties to even, as in Java
+        (3 * 2**-150, 2**-149),  # between the two smallest floats; text below halfway
+        (3, 3.0),
+    ],
+)
+def test_parameters_are_read_from_their_text_as_java_reads_it(value, expected):
+    """Elasticsearch gets k1, b and weights as decimal text and rounds the text
+    to 32 bits once. Rounding the 64-bit float instead differs only when it
+    lies exactly halfway between two 32-bit floats."""
+    assert _from_text32(value) == expected
+
+
+def test_k1_b_and_weights_are_read_from_their_text():
+    """float32(1 + 2**-24) is 1.0 (ties to even), but Java reads its text up."""
+    idf = float32(1.5)
+    assert _lucene_weight(idf, 1 + 2**-24) == float32(float32(2 + 2**-23) * idf)
+    halfway_b = _lucene_norm_inverses([1, 13], 10.0, 1.2, 0.5 + 2**-25)
+    assert halfway_b == _lucene_norm_inverses([1, 13], 10.0, 1.2, 0.5 + 2**-24)
+    assert halfway_b != _lucene_norm_inverses([1, 13], 10.0, 1.2, 0.5)
 
 
 def test_weighted_counts_are_rounded_before_they_are_added():

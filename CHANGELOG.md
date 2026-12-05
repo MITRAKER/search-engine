@@ -64,6 +64,15 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for about a third of the hits, and near ties could sort differently. TF-IDF
   and `lucene_norms=False` are computed in 64-bit floats and rounded to 32
   bits at the end. `explain()` reports the same 32-bit parts.
+- A word that a query repeats ("index index index", or "indexed indexing
+  index": one stem three times) is one clause with a boost of 3, as Lucene
+  merges it, instead of three clauses added up. In 32-bit floats the two
+  differ by one step for most documents; now these scores equal
+  Elasticsearch's too. `explain()` shows the word once, with its `boost`,
+  and the command line shows "index x3".
+- k1, b and field weights are rounded to 32 bits from their decimal text, as
+  Elasticsearch reads them. Rounding the 64-bit float gave another 32-bit
+  float when it lay exactly halfway between two, such as k1 = 1 + 2**-24.
 - BM25 search works out each matching document's length part once per
   query, for all of them at once, so it is faster than before: about 9 ms a
   query on SciFact, where it took 16.

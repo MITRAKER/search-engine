@@ -23,6 +23,13 @@ def test_cli_suggests_and_explains(capsys):
     assert "idf=" in out
 
 
+def test_cli_explain_shows_a_repeated_word_once_with_its_count(capsys):
+    assert main(["--explain", "indexed indexing index", "-k", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "1. [ 7.265] Inverted index  (id=1)" in out
+    assert "      index x3 " in out
+
+
 def test_cli_no_results(capsys):
     main(["xylophone"])
     assert "No results." in capsys.readouterr().out

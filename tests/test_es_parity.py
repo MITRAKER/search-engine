@@ -1,8 +1,8 @@
 """Our scores against Elasticsearch's own, recorded in a golden file.
 
 tests/data/es_parity.json holds 42 documents with short, long and empty
-fields, 36 queries (single words, several words, AND mode, phrases, five
-field weightings) and the scores Elasticsearch gave them. It also holds
+fields, 42 queries (single words, several words, repeated words, AND mode,
+phrases, five field weightings) and the scores Elasticsearch gave them. It also holds
 the terms Elasticsearch's copy of our analyzer made from 19 tricky texts.
 scripts/make_parity_golden.py recorded it from a real Elasticsearch, so these
 tests need no server. The file names the version that recorded it, and
