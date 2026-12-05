@@ -277,6 +277,8 @@ def test_autocomplete_refuses_what_it_cannot_do(capsys, arguments):
         "http://user:secret@localhost",
         "http://localhost/?pretty",
         "http://localhost/#top",
+        "http://[::1",  # urlsplit itself refuses these two
+        "http://es]:9200",
     ],
 )
 def test_bad_es_urls_are_refused(capsys, url):

@@ -69,13 +69,14 @@ def check_es_url(parser: argparse.ArgumentParser, url: str) -> None:
 
     Credentials in a URL would show in the process list and the shell history.
     """
+    not_a_url = f"--es-url must be an http:// or https:// URL, not {url!r}"
     try:
         parts = urlsplit(url)
         port_ok = parts.port is None or parts.port > 0  # parts.port checks the range
-    except ValueError:
-        port_ok = False
+    except ValueError:  # from urlsplit (a malformed "[address]") or from parts.port
+        parser.error(not_a_url)
     if parts.scheme not in ("http", "https") or not parts.hostname or not port_ok:
-        parser.error(f"--es-url must be an http:// or https:// URL, not {url!r}")
+        parser.error(not_a_url)
     if parts.username is not None or parts.query or parts.fragment:
         parser.error("--es-url must not hold a user name, a password, a query or a fragment")
 

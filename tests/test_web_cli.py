@@ -187,6 +187,7 @@ def test_a_bad_data_file_is_a_one_line_error(served, capsys, tmp_path):
         ["--data", "a", "--scifact", "b"],
         ["--es-url", "ftp://host"],
         ["--es-url", "http://user:secret@host:9200"],  # a password would show in `ps`
+        ["--es-url", "http://[::1"],  # not even a URL to urlsplit
         # Wildcards that Starlette refuses only on the first request, failing them all.
         ["--allowed-host", "*example.com"],
         ["--allowed-host", "search*"],
