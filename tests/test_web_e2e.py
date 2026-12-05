@@ -68,11 +68,16 @@ DOTS = {"id": "..", "title": "Two dots", "body": "Its id is two dots, which a pa
 # An empty category: counted in the facets, as Elasticsearch counts it, but
 # the category filter takes 1 to 256 characters.
 NO_CATEGORY = {"id": "note", "title": "A note", "body": "On Solr, in no category.", "category": ""}
-# A title word wider than a phone's screen, as SciFact's titles hold.
-LONG_WORD = {
+# Words wider than a phone's screen, as SciFact holds them: chemical names in
+# its titles, and words run together in its abstracts, such as
+# "Conductingastudywithaninadequatesamplesize". RUN_TOGETHER is longer, so
+# that it is too wide in any font. It is the document's category too.
+RUN_TOGETHER = "conductingastudywithaninadequatesamplesizeisnotonlyfutileitisalsounethical"
+LONG_WORDS = {
     "id": "long",
     "title": "Enhancement by 3-(triphenylmethylaminomethyl)pyridine",
-    "body": "A chemical name, written as one word.",
+    "body": f"A chemical name, written as one word, and {RUN_TOGETHER}.",
+    "category": RUN_TOGETHER,
 }
 STARTUP_SECONDS = 10
 HOLD_SECONDS = 30  # the longest an answer is held, should a test never let it go
@@ -164,7 +169,7 @@ def serving(app: ASGIApp) -> Iterator[str]:
 def answers() -> HeldAnswers:
     """The app over our engine, with the answers a test may hold back."""
     index = InvertedIndex()
-    index.add_many([*load_jsonl(), HOSTILE, DOTS, NO_CATEGORY, LONG_WORD])
+    index.add_many([*load_jsonl(), HOSTILE, DOTS, NO_CATEGORY, LONG_WORDS])
     return HeldAnswers(create_app(ScratchBackend(index), allowed_hosts=["127.0.0.1"]))
 
 
@@ -752,8 +757,32 @@ def test_a_long_word_in_a_title_breaks_on_a_phone_screen(page):
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     hits(page).first.locator(".open-document").click()
     title = page.get_by_role("dialog").get_by_role("heading")
-    expect(title).to_have_text(LONG_WORD["title"])
+    expect(title).to_have_text(LONG_WORDS["title"])
     assert title.evaluate("(title) => title.scrollWidth <= title.clientWidth")
+
+
+def test_a_long_word_in_a_suggested_title_breaks_on_a_phone_screen(page):
+    page.set_viewport_size({"width": 360, "height": 740})
+    box(page).press_sequentially("triph")
+    titles = page.get_by_role("listbox", name="Titles")
+    expect(titles.get_by_role("option")).to_have_text([LONG_WORDS["title"]])
+    assert titles.evaluate("(titles) => titles.scrollWidth <= titles.clientWidth")
+
+
+@pytest.mark.parametrize(
+    ("link", "line"),
+    [
+        # The status line repeats the category chosen.
+        pytest.param(f"/?q=chemical&category={RUN_TOGETHER}", "#status", id="the chosen category"),
+        # "Did you mean" offers the word without its typo.
+        pytest.param(f"/?q={RUN_TOGETHER[:-1]}x", "#did-you-mean", id="did you mean"),
+    ],
+)
+def test_a_long_word_above_the_results_breaks_on_a_phone_screen(page, link, line):
+    page.set_viewport_size({"width": 360, "height": 740})
+    page.goto(link)
+    expect(page.locator(line)).to_contain_text(RUN_TOGETHER)
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
 def test_the_page_follows_the_dark_color_scheme(page):

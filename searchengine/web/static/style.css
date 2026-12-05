@@ -385,14 +385,20 @@ button.link:hover {
   overflow-wrap: anywhere;
 }
 
-/* Titles, categories and ids come from the documents too. A word in them
-   that is wider than its box, such as a chemical name, breaks rather than
-   widening the page. */
+/* Text from the documents shows in more places than the snippets: titles
+   (in the results, the suggestions, the comparison and the dialog),
+   categories, ids, the word that "Did you mean" offers, and the status line,
+   which repeats the chosen category. A word in them that is wider than its
+   box, such as a chemical name, breaks rather than running out of the box
+   and widening the page. */
 .hit-title,
 .facet,
 .meta,
 .ranking .title,
-.document h2 {
+.document h2,
+.completions [role="option"],
+.status,
+.did-you-mean {
   overflow-wrap: anywhere;
 }
 
