@@ -1424,7 +1424,10 @@ A search page shows text from documents, and any document may hold
 5. **Other headers**: `X-Content-Type-Options: nosniff` (a file is only ever
    what its type says), `Referrer-Policy: no-referrer`, a
    `Permissions-Policy` that turns off camera, microphone and location, and
-   `Cache-Control: no-store` on the API.
+   `Cache-Control: no-store` on the API. Every answer carries them, even the
+   500 of a crash. That needs care: Starlette always puts the middleware
+   that turns an exception into a 500 outside any middleware you add, so
+   `app.py` wraps the whole stack that Starlette builds instead.
 
 There is no CORS header, so other sites' scripts cannot read the API's
 answers. The interactive `/docs` page is turned off: it loads scripts from a

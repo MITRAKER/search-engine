@@ -355,6 +355,19 @@ class SecurityHeaders:
         await self.app(scope, receive, send_with_headers)
 
 
+class _App(FastAPI):
+    """FastAPI, with SecurityHeaders around everything it runs.
+
+    Starlette always puts its ServerErrorMiddleware, which turns an
+    unexpected exception into a 500, outside every middleware added with
+    ``add_middleware``. Added that way, SecurityHeaders would never see that
+    500. So this app wraps the whole stack Starlette builds instead.
+    """
+
+    def build_middleware_stack(self) -> ASGIApp:
+        return SecurityHeaders(super().build_middleware_stack())
+
+
 def create_app(
     scratch: Backend,
     es: Backend | None = None,
@@ -367,7 +380,7 @@ def create_app(
     header, without the port); None allows any.
     """
     api = _Api(scratch, es)
-    app = FastAPI(
+    app = _App(  # every answer gets SECURITY_HEADERS, a 500 too
         title="Search engine",
         version=__version__,
         summary="One API over a search engine built from scratch and over Elasticsearch.",
@@ -407,5 +420,4 @@ def create_app(
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     if allowed_hosts is not None:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
-    app.add_middleware(SecurityHeaders)  # added last, so it runs first: every answer gets them
     return app

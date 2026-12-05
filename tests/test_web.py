@@ -363,6 +363,19 @@ def test_every_answer_carries_the_security_headers(client, path):
     assert "script-src 'self'" in response.headers["content-security-policy"]
 
 
+def test_a_server_error_carries_the_security_headers_too(scratch):
+    class Broken(ScratchBackend):
+        def search(self, *args, **kwargs):
+            raise RuntimeError("a bug in the engine")
+
+    client = TestClient(create_app(Broken(scratch.index)), raise_server_exceptions=False)
+    response = client.get("/api/search", params={"q": "search"})
+    assert response.status_code == 500
+    for name, value in SECURITY_HEADERS.items():
+        assert response.headers[name] == value
+    assert response.headers["cache-control"] == "no-store"
+
+
 def test_the_server_starts_and_stops(scratch):
     """Startup and shutdown are ASGI "lifespan" messages, not HTTP: no headers to add."""
     with TestClient(create_app(scratch)) as running:  # sends both
