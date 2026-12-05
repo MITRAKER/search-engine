@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Search engine</title>
+  <meta name="description" content="A search engine built from scratch, side by side with Elasticsearch.">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#results">Skip to results</a>
+
+  <header class="top">
+    <div class="brand">
+      <img src="/static/favicon.svg" alt="" width="36" height="36">
+      <div>
+        <h1>Search engine</h1>
+        <p class="tagline">Built from scratch, and checked against Elasticsearch</p>
+      </div>
+    </div>
+
+    <form id="search-form" class="search" role="search" action="/" method="get" autocomplete="off">
+      <div class="search-row">
+        <div class="combo">
+          <label class="visually-hidden" for="q">Search the documents</label>
+          <input id="q" name="q" type="search" required maxlength="1000" spellcheck="false"
+                 placeholder="Try: inverted index"
+                 role="combobox" aria-autocomplete="list" aria-expanded="false"
+                 aria-controls="completions">
+          <ul id="completions" class="completions" role="listbox" aria-label="Titles" hidden></ul>
+        </div>
+        <button type="submit" class="primary">Search</button>
+      </div>
+
+      <fieldset class="options">
+        <legend class="visually-hidden">Search options</legend>
+        <div class="choice" role="radiogroup" aria-label="Engine">
+          <label><input type="radio" name="engine" value="scratch" checked> From scratch</label>
+          <label id="engine-es-label"><input type="radio" name="engine" value="es"> Elasticsearch</label>
+        </div>
+        <label class="field">Ranking
+          <select name="ranker">
+            <option value="bm25">BM25F</option>
+            <option value="tfidf">TF-IDF</option>
+          </select>
+        </label>
+        <label class="field">Match
+          <select name="mode">
+            <option value="or">any word</option>
+            <option value="and">every word</option>
+          </select>
+        </label>
+        <label class="field check"><input type="checkbox" name="fuzzy" value="true"> Fix typos</label>
+      </fieldset>
+    </form>
+
+    <div class="views" role="group" aria-label="View">
+      <button type="button" id="show-results" aria-pressed="true">Results</button>
+      <button type="button" id="show-compare" aria-pressed="false">Compare the engines</button>
+    </div>
+  </header>
+
+  <main id="main">
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+    <p id="did-you-mean" class="did-you-mean" hidden>
+      Did you mean <button type="button" id="suggestion" class="link"></button>?
+    </p>
+
+    <section id="intro" class="intro" aria-labelledby="intro-title">
+      <h2 id="intro-title">Search the way search engines do</h2>
+      <p>
+        Type a few words, or a "quoted phrase". The engine finds the documents
+        through an inverted index and ranks them with BM25F, the formula
+        Elasticsearch uses. Each result shows why it matched, and why it got
+        its score.
+      </p>
+      <p>Some searches to try:</p>
+      <ul class="examples">
+        <li><button type="button" class="example" data-query="inverted index">inverted index</button></li>
+        <li><button type="button" class="example" data-query="&quot;search engine&quot;">"search engine"</button></li>
+        <li><button type="button" class="example" data-query="bm25 rankng" data-fuzzy="true">bm25 rankng, with typos fixed</button></li>
+        <li><button type="button" class="example" data-query="search ranking">search ranking</button></li>
+      </ul>
+    </section>
+
+    <div id="results-view" class="layout" hidden>
+      <aside class="facets" aria-labelledby="facets-title">
+        <h2 id="facets-title">Categories</h2>
+        <ul id="facets" class="facet-list"></ul>
+      </aside>
+      <section id="results" class="results" aria-label="Results" tabindex="-1">
+        <ol id="hits" class="hits"></ol>
+        <nav id="pager" class="pager" aria-label="Pages" hidden>
+          <button type="button" id="previous">Previous</button>
+          <span id="page-number"></span>
+          <button type="button" id="next">Next</button>
+        </nav>
+      </section>
+    </div>
+
+    <section id="compare-view" class="compare" aria-label="Both engines" hidden>
+      <p id="verdict" class="verdict"></p>
+      <div class="columns">
+        <div>
+          <h2>From scratch</h2>
+          <ol id="compare-scratch" class="ranking"></ol>
+        </div>
+        <div>
+          <h2>Elasticsearch</h2>
+          <ol id="compare-es" class="ranking"></ol>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="document" class="document" aria-labelledby="document-title">
+    <form method="dialog" class="close-form">
+      <button class="close" aria-label="Close">&times;</button>
+    </form>
+    <h2 id="document-title"></h2>
+    <p id="document-meta" class="meta"></p>
+    <div id="document-text" class="document-text"></div>
+  </dialog>
+
+  <template id="hit-template">
+    <li class="hit">
+      <h3 class="hit-title"><button type="button" class="link open-document"></button></h3>
+      <p class="snippet"></p>
+      <p class="meta">
+        <span class="score"></span>
+        <span class="category"></span>
+        <span class="doc-id"></span>
+      </p>
+      <details class="explain">
+        <summary>Why this score?</summary>
+        <div class="explanation">Working it out…</div>
+      </details>
+    </li>
+  </template>
+
+  <footer class="footer">
+    <p>
+      <a href="https://github.com/MITRAKER/search-engine">Source code</a> ·
+      <a href="/api/openapi.json">The API, in OpenAPI form</a> ·
+      <span id="engines-info"></span>
+    </p>
+  </footer>
+</body>
+</html>

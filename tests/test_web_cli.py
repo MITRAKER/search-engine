@@ -1,0 +1,222 @@
+"""searchengine-web: the command that starts the server.
+
+uvicorn.run is replaced by a stand-in that records the app, so every test
+gets the app the command would serve, and no server starts.
+"""
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import elasticsearch
+import pytest
+import uvicorn
+from elastic_transport import ConnectionError as TransportConnectionError
+from fastapi.testclient import TestClient
+
+from searchengine.web import cli
+from searchengine.web.cli import allowed_hosts, main, page_url
+from tests.fake_es import fake_client
+
+
+class Served:
+    """What uvicorn.run was asked to serve."""
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def run(self, app: Any, **kwargs: Any) -> None:
+        self.calls.append({"app": app, **kwargs})
+
+    @property
+    def client(self) -> TestClient:
+        [call] = self.calls
+        return TestClient(call["app"], base_url="http://localhost")
+
+
+@pytest.fixture
+def served(monkeypatch) -> Served:
+    served = Served()
+    monkeypatch.setattr(uvicorn, "run", served.run)
+    return served
+
+
+def test_serves_our_engine_on_localhost_by_default(served, capsys):
+    assert main([]) == 0
+    [call] = served.calls
+    assert (call["host"], call["port"]) == ("127.0.0.1", 8000)
+    assert "Serving our engine on http://127.0.0.1:8000" in capsys.readouterr().out
+    engines = served.client.get("/api/health").json()["engines"]
+    assert engines == [{"name": "scratch", "available": True, "documents": 25}]
+
+
+def test_serves_elasticsearch_too(served, capsys):
+    client, fake = fake_client(existing=True)  # an index of the 25 sample documents
+    assert main(["--es", "--port", "9000"], es_client=client) == 0
+    assert "Serving our engine and Elasticsearch on" in capsys.readouterr().out
+    assert [e["name"] for e in served.client.get("/api/health").json()["engines"]] == [
+        "scratch",
+        "es",
+    ]
+    assert fake.called("bulk") == []  # the index was already there
+
+
+def test_creates_and_fills_a_missing_index(served):
+    client, fake = fake_client()
+    fake.documents = 0
+    assert main(["--es", "--index", "web"], es_client=client) == 0
+    assert fake.called("indices.create")[0]["index"] == "web"
+    assert sum(len(call["operations"]) // 2 for call in fake.called("bulk")) == 25
+
+
+def test_refuses_an_index_that_holds_other_documents(served, capsys):
+    client, fake = fake_client(existing=True)
+    # A complete index, as its last load left it, but of other data.
+    fake.mappings["_meta"]["documents"] = 24
+    fake.documents = 24
+    assert main(["--es"], es_client=client) == 1
+    assert "holds 24 documents, but the data has 25" in capsys.readouterr().err
+    assert served.calls == []
+
+
+def test_refuses_an_index_that_lost_documents(served, capsys):
+    client, fake = fake_client(existing=True)
+    fake.documents = 24  # one fewer than its last load left
+    assert main(["--es"], es_client=client) == 1
+    assert "not the 25 its last load left; recreate it" in capsys.readouterr().err
+    assert served.calls == []
+
+
+def test_reindex_checks_then_reloads_the_documents(served):
+    client, fake = fake_client(existing=True)
+    assert main(["--es", "--reindex"], es_client=client) == 0
+    [deleted] = fake.called("indices.delete")
+    assert deleted["index"] == "searchengine"
+    assert sum(len(call["operations"]) // 2 for call in fake.called("bulk")) == 25
+
+
+def test_explains_an_unreachable_elasticsearch(served, capsys):
+    client, fake = fake_client(existing=True)
+    fake.fail_with = TransportConnectionError("refused")
+    assert main(["--es-url", "http://127.0.0.1:9201"], es_client=client) == 1
+    assert capsys.readouterr().err == (
+        "searchengine-web: error: cannot reach Elasticsearch at http://127.0.0.1:9201. "
+        "Start it with: docker compose up -d --wait\n"
+    )
+
+
+def test_explains_documents_that_elasticsearch_refuses(served, capsys):
+    client, fake = fake_client()
+    fake.bulk_errors = {"3": "failed to parse"}
+    assert main(["--es"], es_client=client) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("searchengine-web: error: Elasticsearch: 1 of 25 documents failed")
+    assert fake.called("indices.delete")  # no half-filled index is left behind
+    assert served.calls == []
+
+
+@pytest.fixture
+def connections(monkeypatch) -> list[str]:
+    """The URLs the command connects to; each gets an index of the sample data."""
+    urls: list[str] = []
+
+    def connect(url: str) -> Any:
+        urls.append(url)
+        return fake_client(existing=True)[0]
+
+    monkeypatch.setattr(elasticsearch, "Elasticsearch", connect)
+    return urls
+
+
+def test_es_url_names_the_server_and_implies_es(served, connections):
+    assert main(["--es-url", "http://127.0.0.1:9201"]) == 0
+    assert connections == ["http://127.0.0.1:9201"]
+    engines = served.client.get("/api/health").json()["engines"]
+    assert [engine["name"] for engine in engines] == ["scratch", "es"]
+
+
+def test_es_finds_elasticsearch_at_es_url_from_the_environment(served, connections, monkeypatch):
+    monkeypatch.setenv("ES_URL", "http://search.example:9200")
+    assert main(["--es"]) == 0
+    assert connections == ["http://search.example:9200"]
+
+
+def test_explains_a_missing_elasticsearch_package(served, capsys, monkeypatch):
+    for module in ("elastic_transport", "elasticsearch", "searchengine.es_engine"):
+        monkeypatch.setitem(sys.modules, module, None)  # makes importing it fail
+    assert main(["--es"]) == 1
+    assert "pip install 'searchengine-from-scratch[es,web]'" in capsys.readouterr().err
+
+
+def test_serves_scifact(served, tmp_path):
+    record = {"doc_id": 4983, "title": "Microstructural development", "abstract": ["One.", "Two."]}
+    (tmp_path / "corpus.jsonl").write_text(json.dumps(record) + "\n", "utf-8")
+    assert main(["--scifact", str(tmp_path)]) == 0
+    body = served.client.get("/api/documents/4983").json()
+    assert body["fields"]["body"] == "One. Two."
+
+
+def test_a_bad_data_file_is_a_one_line_error(served, capsys, tmp_path):
+    assert main(["--data", str(tmp_path / "missing.jsonl")]) == 1
+    assert capsys.readouterr().err.startswith("searchengine-web: error: ")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--index", "x"],
+        ["--reindex"],
+        ["--port", "0"],
+        ["--port", "65536"],
+        ["--data", "a", "--scifact", "b"],
+        ["--es-url", "ftp://host"],
+        ["--es-url", "http://user:secret@host:9200"],  # a password would show in `ps`
+    ],
+)
+def test_bad_arguments_are_refused(served, argv):
+    with pytest.raises(SystemExit) as stop:
+        main(argv)
+    assert stop.value.code == 2
+    assert served.calls == []
+
+
+@pytest.mark.parametrize(
+    ("host", "extra", "expected"),
+    [
+        ("127.0.0.1", [], ["localhost", "127.0.0.1"]),
+        ("0.0.0.0", [], ["localhost", "127.0.0.1"]),  # every interface
+        ("::", ["search.example"], ["localhost", "127.0.0.1", "search.example"]),
+        ("myhost", ["localhost"], ["localhost", "127.0.0.1", "myhost"]),
+    ],
+)
+def test_allowed_hosts(host, extra, expected):
+    assert allowed_hosts(host, extra) == expected
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "url"),
+    [
+        ("127.0.0.1", 8000, "http://127.0.0.1:8000"),
+        ("0.0.0.0", 8000, "http://localhost:8000"),  # every interface: this machine is one
+        ("::", 9000, "http://localhost:9000"),
+        ("::1", 8000, "http://[::1]:8000"),
+        ("myhost", 80, "http://myhost:80"),
+    ],
+)
+def test_the_page_url_is_one_a_browser_can_open(host, port, url):
+    assert page_url(host, port) == url
+
+
+def test_the_allowed_hosts_reach_the_app(served):
+    assert main(["--allowed-host", "search.example"]) == 0
+    [call] = served.calls
+    other = TestClient(call["app"], base_url="http://elsewhere.example")
+    assert other.get("/api/health").status_code == 400
+    named = TestClient(call["app"], base_url="http://search.example")
+    assert named.get("/api/health").status_code == 200
+
+
+def test_the_data_path_is_the_sample_by_default():
+    args = cli.build_parser().parse_args([])
+    assert Path(args.data).name == "sample.jsonl"

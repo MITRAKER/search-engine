@@ -1,0 +1,263 @@
+"""The web API over both engines, with Elasticsearch running for real.
+
+Every request goes to both engines, and the answers must agree: the same
+hits in the same order with the same scores, the same totals, facets and
+"did you mean", the same words marked, the same completions, explanations
+and documents. test_web.py checks the API itself against a fake
+Elasticsearch.
+
+Where the engines differ by design (LEARNING.md, 4.4 and 6.3), only what
+they share is compared: a phrase over weighted fields scores differently;
+fuzzy search corrects each word to a real word on our engine but expands
+its stem on Elasticsearch; and a snippet is the best sentence on
+Elasticsearch, the window where the query's words are thickest on ours.
+In the sample's short texts, both snippets hold the same matches.
+
+Like test_es_integration.py, these tests need a running Elasticsearch at
+$ES_URL; without one they are skipped, unless REQUIRE_ES=1 is set, as in CI.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+
+from searchengine import InvertedIndex, SearchOptions, analyze
+from searchengine.datasets import load_jsonl
+from searchengine.es_engine import ElasticsearchEngine
+from searchengine.web import ScratchBackend, create_app
+from searchengine.web.backends import PageHit
+from searchengine.web.cli import main
+from searchengine.web.es_backend import ElasticsearchBackend
+from tests.live_es import live_client
+
+pytestmark = pytest.mark.integration
+
+QUERIES = [
+    "inverted index",
+    "search",
+    "bm25 ranking function",
+    "Elasticsearch",
+    "lucene segments merge",
+    "index index index",  # one word, counted three times
+    "the of and",  # only stopwords: nothing to find
+    "elastisearch rankng",  # typos: nothing found, but "did you mean"
+]
+OPTIONS = [
+    {},
+    {"mode": "and"},
+    {"category": "indexing"},
+    {"category": "ranking"},
+    {"page": 2, "size": 3},
+]
+PHRASES = ['"inverted index"', '"search engine"', '"ranking function"']
+TYPOS = ["elastisearch", "levenstein", "lucen", "serch"]
+PREFIXES = ["inv", "inverted ind", "bm", "search eng", "Elastic", "zz"]
+# Texts where marking can go wrong: phrases across punctuation, side by side,
+# overlapping, with a removed word inside, and characters HTML would read.
+# Each body is one sentence: Elasticsearch's snippet is the best sentence.
+TRICKY = [
+    {"id": "a", "title": "Search the engine", "body": "Search engines and the search the engine"},
+    {"id": "b", "title": "search engine search engine", "body": "search engine search engine"},
+    {"id": "c", "title": "search search engine", "body": "search search engine"},
+    {
+        "id": "d",
+        "title": "searching, engines! Search-engine",
+        "body": "searching, engines; search\nengine",
+    },
+    {
+        "id": "e",
+        "title": "inverted index inverted",
+        "body": "inverted index inverted inverted index index",
+    },
+    {"id": "f", "title": "search search search", "body": "search search search search"},
+    {
+        "id": "g",
+        "title": "The <b>search</b> & engine",
+        "body": "a search engine, the search &amp; engine",
+    },
+]
+TRICKY_QUERIES = [
+    '"search engine"',
+    '"search the engine"',
+    '"engine search"',
+    '"search search"',
+    '"inverted index"',
+    '"index inverted"',
+    '"search"',
+    "search engine",
+    "inverted index index",
+]
+
+Answer = dict[str, Any]
+
+
+@pytest.fixture(scope="module")
+def api() -> Iterator[TestClient]:
+    """The app over both engines, each holding the sample data."""
+    es = live_client()
+    engine = ElasticsearchEngine(es, index=f"test-web-{os.getpid()}")
+    try:
+        engine.create_index(recreate=True)
+        engine.index_documents(load_jsonl())
+        index = InvertedIndex()
+        index.add_many(load_jsonl())
+        with TestClient(create_app(ScratchBackend(index), ElasticsearchBackend(engine))) as client:
+            yield client
+    finally:
+        engine.delete_index()
+        es.close()
+
+
+def both(api: TestClient, path: str, **params: Any) -> tuple[Answer, Answer]:
+    """The same request to our engine and to Elasticsearch. Both must answer it."""
+    answers = []
+    for engine in ("scratch", "es"):
+        response = api.get(path, params={**params, "engine": engine})
+        assert response.status_code == 200, response.text
+        answers.append(response.json())
+    return answers[0], answers[1]
+
+
+def text(segments: list[Answer]) -> str:
+    return "".join(segment["text"] for segment in segments)
+
+
+def marked_terms(segments: list[Answer]) -> list[str]:
+    """The terms of the marked words. Elasticsearch marks a matched phrase as
+    one piece ("<mark>Inverted index</mark>"), our engine word by word."""
+    return [term for segment in segments if segment["match"] for term in analyze(segment["text"])]
+
+
+def found(answer: Answer) -> set[str]:
+    return {hit["id"] for hit in answer["hits"]}
+
+
+def test_both_engines_are_up_with_the_same_documents(api):
+    engines = api.get("/api/health").json()["engines"]
+    assert engines == [
+        {"name": "scratch", "available": True, "documents": 25},
+        {"name": "es", "available": True, "documents": 25},
+    ]
+
+
+@pytest.mark.parametrize("options", OPTIONS, ids=lambda options: str(options) or "default")
+@pytest.mark.parametrize("query", QUERIES)
+def test_the_same_page_of_results(api, query, options):
+    ours, theirs = both(api, "/api/search", q=query, **options)
+    for key in ("total", "facets", "suggestion", "page", "size"):
+        assert ours[key] == theirs[key], key
+    assert [(hit["id"], hit["score"], hit["category"]) for hit in ours["hits"]] == [
+        (hit["id"], hit["score"], hit["category"]) for hit in theirs["hits"]
+    ]
+    for mine, other in zip(ours["hits"], theirs["hits"], strict=True):
+        assert text(mine["title"]) == text(other["title"])
+        assert marked_terms(mine["title"]) == marked_terms(other["title"])
+        assert set(marked_terms(mine["snippet"])) == set(marked_terms(other["snippet"]))
+
+
+@pytest.mark.parametrize("query", PHRASES)
+def test_a_phrase_finds_and_marks_the_same_documents(api, query):
+    """Its score over weighted fields differs by design; what it finds does not."""
+    ours, theirs = both(api, "/api/search", q=query, size=50)
+    assert (ours["total"], ours["facets"]) == (theirs["total"], theirs["facets"])
+    assert found(ours) == found(theirs)
+    mine = {hit["id"]: marked_terms(hit["title"] + hit["snippet"]) for hit in ours["hits"]}
+    other = {hit["id"]: marked_terms(hit["title"] + hit["snippet"]) for hit in theirs["hits"]}
+    assert mine == other
+
+
+@pytest.mark.parametrize("typo", TYPOS)
+def test_fuzzy_search_finds_the_misspelled_word_on_both(api, typo):
+    """A typo whose stem is within the allowed edits of the right word's stem."""
+    corrected = api.get("/api/search", params={"q": typo}).json()["suggestion"] or typo
+    ours, theirs = both(api, "/api/search", q=typo, fuzzy="true", size=50)
+    expected = found(api.get("/api/search", params={"q": corrected, "size": 50}).json())
+    assert expected
+    assert found(ours) == found(theirs) == expected
+
+
+@pytest.mark.parametrize("prefix", PREFIXES)
+def test_the_same_completions(api, prefix):
+    ours, theirs = both(api, "/api/autocomplete", prefix=prefix, k=5)
+    assert ours == theirs
+
+
+@pytest.mark.parametrize("query", [*QUERIES[:5], *PHRASES])
+def test_the_best_hit_is_explained_with_its_score(api, query):
+    [best] = api.get("/api/search", params={"q": query, "size": 1}).json()["hits"]
+    ours, theirs = both(api, "/api/explain", q=query, id=best["id"])
+    assert ours["matched"] is theirs["matched"] is True
+    assert ours["score"] == best["score"]
+    if not query.startswith('"'):  # a phrase scores differently by design
+        assert theirs["score"] == best["score"]
+
+
+def test_a_document_that_does_not_match_is_explained_as_such(api):
+    ours, theirs = both(api, "/api/explain", q="inverted index", id="21")
+    assert (ours["matched"], ours["score"]) == (theirs["matched"], theirs["score"]) == (False, None)
+
+
+@pytest.mark.parametrize("doc_id", ["1", "13", "25"])
+def test_the_same_documents(api, doc_id):
+    ours, theirs = both(api, f"/api/documents/{doc_id}")
+    assert ours["fields"] == theirs["fields"]
+    assert ours["fields"]["id"] == doc_id
+
+
+@pytest.fixture(scope="module")
+def tricky() -> Iterator[tuple[ScratchBackend, ElasticsearchBackend]]:
+    es = live_client()
+    engine = ElasticsearchEngine(es, index=f"test-web-marks-{os.getpid()}")
+    try:
+        engine.create_index(recreate=True)
+        engine.index_documents(TRICKY)
+        index = InvertedIndex()
+        index.add_many(TRICKY)
+        yield ScratchBackend(index), ElasticsearchBackend(engine)
+    finally:
+        engine.delete_index()
+        es.close()
+
+
+def _marks(hits: list[PageHit]) -> dict[str, tuple[object, object]]:
+    return {hit.doc_id: (hit.title, hit.snippet) for hit in hits}
+
+
+@pytest.mark.parametrize("query", TRICKY_QUERIES)
+def test_the_same_marks_as_elasticsearch_piece_for_piece(tricky, query):
+    ours, theirs = (
+        backend.search(query, k=10, options=SearchOptions(), category=None) for backend in tricky
+    )
+    assert _marks(ours.hits) == _marks(theirs.hits)
+
+
+def test_a_missing_document_is_404_on_both(api):
+    for engine in ("scratch", "es"):
+        response = api.get("/api/documents/404", params={"engine": engine})
+        assert response.status_code == 404
+
+
+def test_the_command_creates_the_index_once_and_then_reuses_it(monkeypatch):
+    """searchengine-web --es, on a real Elasticsearch: no server is started."""
+    served: list[Any] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **_: served.append(app))
+    es = live_client()
+    name = f"test-web-cli-{os.getpid()}"
+    try:
+        for _ in range(2):  # the second run finds the index complete
+            assert main(["--es", "--index", name]) == 0
+        assert ElasticsearchEngine(es, index=name).count() == 25
+        for app in served:
+            # The server answers requests for its own host names only.
+            served_app = TestClient(app, base_url="http://localhost")
+            engines = served_app.get("/api/health").json()["engines"]
+            assert engines[1] == {"name": "es", "available": True, "documents": 25}
+    finally:
+        ElasticsearchEngine(es, index=name).delete_index()
+        es.close()

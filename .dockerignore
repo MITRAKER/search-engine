@@ -1,0 +1,11 @@
+# The image is built from the package alone (see Dockerfile): everything
+# else stays out of the build context, which keeps it small and keeps local
+# files, such as datasets and virtual environments, out of the image.
+*
+!LICENSE
+!README.md
+!pyproject.toml
+!requirements-dev.txt
+!searchengine/
+**/__pycache__
+**/*.pyc

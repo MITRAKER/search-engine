@@ -82,8 +82,11 @@ jobs:
       - name: Install
         run: python -m pip install -c requirements-dev.txt -e ".[dev]"
       - name: Test with coverage
-        # The integration tests need Elasticsearch: they run in their own job below.
-        run: pytest -m "not integration" --cov --cov-report=term --cov-report=xml --cov-fail-under=95
+        # The integration tests need Elasticsearch, and the browser tests a
+        # browser: they run in their own jobs below.
+        run: >-
+          pytest -m "not integration and not e2e"
+          --cov --cov-report=term --cov-report=xml --cov-fail-under=95
       - name: Upload coverage report
         if: matrix.python-version == '3.13'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -134,6 +137,32 @@ jobs:
         run: pytest -m integration
       - name: The command line on Elasticsearch
         run: searchengine --engine es --reindex "inverted index" -k 1 | grep "Inverted index"
+
+  e2e:
+    name: Browser tests (the search page in Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      REQUIRE_BROWSER: "1" # a missing browser fails the tests instead of skipping them
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            pyproject.toml
+      - name: Install
+        run: python -m pip install -c requirements-dev.txt -e ".[dev]"
+      - name: Install Chromium
+        # The build of Chromium that the pinned playwright package drives,
+        # and the system libraries it needs. Headless only: no screen here.
+        run: python -m playwright install --with-deps --only-shell chromium
+      - name: The search page, used as a person would
+        run: pytest -m e2e
 
   benchmark:
     name: SciFact benchmark (quality must not change)
@@ -228,6 +257,41 @@ jobs:
           /tmp/smoke/bin/pip install dist/*.whl
           cd /tmp && /tmp/smoke/bin/searchengine "inverted index" -k 1 | grep "Inverted index"
           /tmp/smoke/bin/searchengine-bench --trials 100 | grep "12 judged queries"
+      - name: Serve the search page from the wheel, with its static files
+        run: |
+          /tmp/smoke/bin/pip install "$(ls dist/*.whl)[web]"
+          /tmp/smoke/bin/searchengine-web --port 8765 &
+          for attempt in $(seq 1 30); do curl -fs http://127.0.0.1:8765/api/health && break; sleep 1; done
+          curl -fsS "http://127.0.0.1:8765/api/search?q=inverted+index" | grep '"total":6'
+          curl -fsS http://127.0.0.1:8765/ | grep "<title>Search engine</title>"
+          curl -fsS http://127.0.0.1:8765/static/app.js > /dev/null
+          kill %1
+
+  docker:
+    name: Docker image, with Elasticsearch (docker compose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the image, start it with Elasticsearch, wait until both are healthy
+        run: docker compose --profile web up --detach --wait --build
+      - name: The page and both engines answer
+        run: |
+          curl -fsS http://localhost:8000/ | grep "<title>Search engine</title>"
+          curl -fsS http://localhost:8000/api/health | grep '"name":"es","available":true,"documents":25'
+          for engine in scratch es; do
+            curl -fsS "http://localhost:8000/api/search?q=inverted+index&engine=$engine" | grep '"total":6'
+          done
+      - name: The server runs without root rights
+        run: test "$(docker compose --profile web exec -T web id -u)" = "10001"
+      - name: Show the logs
+        if: always()
+        run: docker compose --profile web logs
+      - name: Stop and delete everything
+        if: always()
+        run: docker compose --profile web down --volumes
 
   dependency-review:
     name: Dependency review
