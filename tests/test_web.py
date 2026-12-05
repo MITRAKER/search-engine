@@ -225,13 +225,17 @@ def test_an_elasticsearch_error_is_502_without_details(es):
     assert response.json() == {"detail": "the search engine failed to answer"}
 
 
-def test_engine_errors_translates_only_the_client_errors():
-    with pytest.raises(EngineUnavailableError), engine_errors():
-        raise TransportConnectionError("refused")
-    with pytest.raises(EngineFailedError), engine_errors():
-        raise not_found({})
-    with pytest.raises(KeyError), engine_errors():
-        raise KeyError("a bug stays a bug")
+@pytest.mark.parametrize(
+    ("error", "translated"),
+    [
+        (TransportConnectionError("refused"), EngineUnavailableError),
+        (not_found({}), EngineFailedError),
+        (KeyError("a bug stays a bug"), KeyError),  # not the client's: left alone
+    ],
+)
+def test_engine_errors_translates_only_the_client_errors(error, translated):
+    with pytest.raises(translated), engine_errors():
+        raise error
 
 
 # ---------- autocomplete ----------

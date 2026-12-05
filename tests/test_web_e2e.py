@@ -74,8 +74,9 @@ def browser() -> Iterator[Browser]:
             if os.environ.get("REQUIRE_BROWSER") == "1":
                 pytest.fail(message)
             pytest.skip(f"{message} (python -m playwright install chromium, or set BROWSER_PATH)")
-        yield chromium
-        chromium.close()
+        else:
+            yield chromium
+            chromium.close()
 
 
 @pytest.fixture
