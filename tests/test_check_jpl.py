@@ -438,9 +438,11 @@ def test_calls_through_objects_are_left_to_review():
     "source",
     [
         # step is the wrapper, which calls record, which calls step.
-        "def traced(fn):\n    def wrapper(n):\n        record(n)\n        return fn(n)\n"
-        "    return wrapper\ndef record(n):\n    return step(n - 1)\n"
-        "@traced\ndef step(n):\n    return n\n",
+        (
+            "def traced(fn):\n    def wrapper(n):\n        record(n)\n        return fn(n)\n"
+            "    return wrapper\ndef record(n):\n    return step(n - 1)\n"
+            "@traced\ndef step(n):\n    return n\n"
+        ),
         # self.step is walk.
         "class Walker:\n    def walk(self, n):\n        return self.step(n - 1)\n    step = walk\n",
     ],
@@ -676,13 +678,17 @@ def test_a_match_pattern_is_reported_on_its_own_line():
 
 def test_a_walrus_sets_a_name_and_keeps_its_value():
     assert messages("SIZES: Final = (cache := [])\n") == [
-        "JPL6 a mutable container at module level is shared state"
-        " (use a tuple, frozenset or MappingProxyType)",
+        (
+            "JPL6 a mutable container at module level is shared state"
+            " (use a tuple, frozenset or MappingProxyType)"
+        ),
         "JPL6 module-level name cache is set by := and cannot be marked Final",
     ]
     assert messages("class A:\n    if (cache := []):\n        pass\n") == [
-        "JPL6 a mutable container at class level is shared state"
-        " (use a tuple, frozenset or MappingProxyType)"
+        (
+            "JPL6 a mutable container at class level is shared state"
+            " (use a tuple, frozenset or MappingProxyType)"
+        )
     ]
 
 
@@ -775,8 +781,10 @@ def test_mutable_containers_at_module_level(value):
         X: Final = {value}
     """
     assert messages(source) == [
-        "JPL6 a mutable container at module level is shared state"
-        " (use a tuple, frozenset or MappingProxyType)"
+        (
+            "JPL6 a mutable container at module level is shared state"
+            " (use a tuple, frozenset or MappingProxyType)"
+        )
     ]
 
 
@@ -829,14 +837,18 @@ def test_mutable_containers_at_class_level():
     [
         "def make():\n    class Registry:\n        items = []\n    return Registry\n",
         "class A:\n    def make(self):\n        class Registry:\n            items = []\n",
-        "def make():\n    def inner():\n        class Registry:\n            if FLAG:\n"
-        "                items = []\n    return inner\n",
+        (
+            "def make():\n    def inner():\n        class Registry:\n            if FLAG:\n"
+            "                items = []\n    return inner\n"
+        ),
     ],
 )
 def test_classes_defined_inside_functions_are_checked_too(where):
     assert messages(where) == [
-        "JPL6 a mutable container at class level is shared state"
-        " (use a tuple, frozenset or MappingProxyType)"
+        (
+            "JPL6 a mutable container at class level is shared state"
+            " (use a tuple, frozenset or MappingProxyType)"
+        )
     ]
 
 
@@ -1096,8 +1108,10 @@ def test_setting_attributes_of_local_objects_is_fine(change):
     "source",
     [
         # An import inside one function is not seen in another.
-        "def load(text):\n    import json\n    return json.loads(text)\n"
-        "def style(json):\n    json.indent = 2\n",
+        (
+            "def load(text):\n    import json\n    return json.loads(text)\n"
+            "def style(json):\n    json.indent = 2\n"
+        ),
         # A parameter hides a module-level import of the same name,
         "from . import config\ndef apply(config):\n    config.verbose = True\n",
         # and so do a local variable,
