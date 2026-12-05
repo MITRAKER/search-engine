@@ -1382,9 +1382,11 @@ The page is plain HTML, CSS and one JavaScript module: no framework and no
 build step, so what you read in `static/` is what runs.
 
 - **The URL holds the search** (`?q=...&category=...&page=2`).
-  `history.pushState` adds an entry for each search, so a search can be
+  `history.pushState` adds an entry for each new search, so a search can be
   bookmarked or shared, and Back and Forward move between searches
-  (`popstate`).
+  (`popstate`). The search already in the URL, run again, replaces its own
+  entry (`history.replaceState`), and the skip link, which changes only the
+  URL's fragment, does not search again.
 - **Stale answers are dropped.** A new search aborts the one still running
   (`AbortController`), and so does going back to the start page, so a slow
   answer cannot overwrite a newer one.

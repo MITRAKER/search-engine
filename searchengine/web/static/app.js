@@ -21,6 +21,7 @@ let engines = new Set(["scratch"]); // the engines the server runs
 let searchController = null; // aborts a search when a newer one starts
 let completeController = null;
 let completeTimer = 0;
+let shownSearch = null; // the URL's query (?q=...) whose search the page shows
 
 // ---------- the state of the page, kept in the URL ----------
 
@@ -39,7 +40,8 @@ function readState() {
   };
 }
 
-function writeState(state, replace = false) {
+// The URL of a state: the words, and each option that is not the default.
+function stateUrl(state) {
   const params = new URLSearchParams();
   params.set("q", state.q);
   if (state.engine !== "scratch") params.set("engine", state.engine);
@@ -49,8 +51,14 @@ function writeState(state, replace = false) {
   if (state.category) params.set("category", state.category);
   if (state.page > 1) params.set("page", String(state.page));
   if (state.view !== "results") params.set("view", state.view);
-  const url = `${window.location.pathname}?${params}`;
-  if (replace) window.history.replaceState(null, "", url);
+  return `${window.location.pathname}?${params}`;
+}
+
+function writeState(state, replace = false) {
+  const url = stateUrl(state);
+  // The search already in the URL (Enter again, or a choice already made)
+  // replaces its entry: a second entry for it would make Back seem to do nothing.
+  if (replace || url === stateUrl(readState())) window.history.replaceState(null, "", url);
   else window.history.pushState(null, "", url);
 }
 
@@ -573,6 +581,7 @@ async function go(state, replace = false) {
 
 async function render() {
   const state = readState();
+  shownSearch = window.location.search;
   showState(state);
   if (!state.q) {
     showStart();
@@ -630,7 +639,12 @@ for (const button of document.querySelectorAll(".example")) {
   });
 }
 
-window.addEventListener("popstate", render);
+// Back and Forward show the search of the entry they lead to. The skip link
+// makes an entry too, but it changes only the URL's fragment (#results), and
+// the search on screen is already the URL's.
+window.addEventListener("popstate", () => {
+  if (window.location.search !== shownSearch) render();
+});
 
 async function start() {
   try {

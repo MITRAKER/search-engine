@@ -376,6 +376,18 @@ def test_back_and_forward_go_through_the_searches(page):
     expect(box(page)).to_have_value("bm25")
 
 
+def test_repeating_the_search_in_the_url_adds_no_history_entry(page):
+    search(page, "bm25")
+    expect(hits(page).first.locator(".hit-title")).to_have_text("BM25 ranking function")
+    search(page, "inverted index")
+    expect(hits(page)).to_have_count(6)
+    box(page).press("Enter")  # the same search again
+    page.locator(".facet", has_text="All categories").click()  # the choice already made
+    expect(hits(page)).to_have_count(6)
+    page.go_back()
+    expect(box(page)).to_have_value("bm25")
+
+
 def test_back_to_the_start_page_shows_it_again(page):
     search(page, "inverted index")
     expect(hits(page)).to_have_count(6)
@@ -728,3 +740,17 @@ def test_a_skip_link_leads_past_the_header_to_the_results(page):
     expect(page.get_by_role("link", name="Skip to results")).to_be_focused()
     page.keyboard.press("Enter")
     expect(page.locator("#results")).to_be_focused()
+
+
+def test_the_skip_link_does_not_search_again(page):
+    page.goto("/?q=inverted+index")
+    expect(hits(page)).to_have_count(6)
+    asked: list[str] = []
+    page.on("request", lambda request: asked.append(request.url))
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")  # on the skip link, which adds #results to the URL
+    expect(page.locator("#results")).to_be_focused()
+    # Requests are seen in the order they are made: a search would come before this one.
+    with page.expect_request(lambda request: "/api/explain" in request.url):
+        hits(page).first.get_by_text("Why this score?").click()
+    assert not any("/api/search" in url for url in asked)
