@@ -7,6 +7,83 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The same engine on Elasticsearch, in `searchengine.es_engine`
+  (`pip install -e ".[es]"`):
+  - A custom analyzer with the same steps as ours, one shard and the same
+    BM25 parameters, so word queries (OR and AND, any field weights, through
+    `combined_fields`) get the same scores as the from-scratch engine, and
+    equal scores are sorted by document id in both.
+  - Bulk loading with `create` actions, so a duplicate id is an error rather
+    than an overwrite, in requests of at most 500 documents, cut short once
+    they hold 10 MiB; a document may be 10 MiB at most. An existing index is
+    reused only if this engine made it with the same settings and fields (a
+    fingerprint stored in the index says so), it still has one shard, the
+    same k1 and b, and exactly the analysis settings and mapping this engine
+    makes, and its last load finished and it still holds as many documents
+    as that load left. It may be an alias of one index. Documents are only
+    loaded into an index that this engine made and that is still as it made
+    it, though its last load need not have finished.
+  - Facet counts per category with a `post_filter`, HTML-escaped highlighted
+    snippets (also for fields over a million characters), title autocomplete
+    (`search_as_you_type`, every typed word must match), "did you mean" (a
+    term suggester that leaves words matching a document alone), fuzzy
+    search, and Elasticsearch's `_explain`.
+  - Every request is built as plain data by `searchengine.es_dsl`, so it can
+    be tested without a server.
+- `searchengine --engine es`, with `--index`, `--reindex`, `--category` and
+  `--autocomplete`. `--es-url URL` chooses Elasticsearch at that URL (or
+  `$ES_URL`), so the commands of the demo video run as they are.
+  It checks the query, and with `--reindex` every document of the data file,
+  before it touches the index: also for field names and categories that
+  Elasticsearch would refuse, text that UTF-8 cannot encode, and documents
+  over 10 MiB. An error only the server can find, such as a full disk or a
+  timeout, can still fail a `--reindex` after the old index is deleted. It
+  deletes a half-built index on an error or on Ctrl-C. Errors, timeouts
+  included, are one-line messages.
+- Integration tests that run both engines side by side on a real
+  Elasticsearch (`make integration`), and a CI job that runs them against an
+  Elasticsearch service container. The release workflow runs them too.
+- Dependabot updates for the Elasticsearch image.
+- `LEARNING.md` chapter 4: the same engine on Elasticsearch.
+
+### Changed
+
+- The second Elasticsearch backend that came with #10
+  (`searchengine.elasticsearch`) is replaced by `searchengine.es_engine`: one
+  backend, the one with exact scores and the index checks above. The SciFact
+  benchmark script from #10 now runs on it, and its recorded results, the
+  demo video and its commands stay.
+
+- BM25 scores (with `lucene_norms`, the default) are computed the way Lucene
+  computes them: in 32-bit floats, rounded after every step. They now equal
+  Elasticsearch's bit for bit, so documents that Elasticsearch scores equally
+  tie in our engine too, and both engines sort them by document id. Before,
+  64-bit scores rounded once ended one 32-bit step away from Elasticsearch's
+  for about a third of the hits, and near ties could sort differently. TF-IDF
+  and `lucene_norms=False` are computed in 64-bit floats and rounded to 32
+  bits at the end. `explain()` reports the same 32-bit parts.
+- A word that a query repeats ("index index index", or "indexed indexing
+  index": one stem three times) is one clause with a boost of 3, as Lucene
+  merges it, instead of three clauses added up. In 32-bit floats the two
+  differ by one step for most documents; now these scores equal
+  Elasticsearch's too. `explain()` shows the word once, with its `boost`,
+  and the command line shows "index x3".
+- k1, b and field weights are rounded to 32 bits from their decimal text, as
+  Elasticsearch reads them. Rounding the 64-bit float gave another 32-bit
+  float when it lay exactly halfway between two, such as k1 = 1 + 2**-24.
+- BM25 search works out each matching document's length part once per
+  query, for all of them at once, so it is faster than before: about 9 ms a
+  query on SciFact, where it took 16.
+- `k1` may be at most 1e30 (`scoring.MAX_K1`): a larger one could overflow a
+  32-bit score into NaN.
+- `docker-compose.yml` pins Elasticsearch by digest. CI uses the same image,
+  and a test fails if the two differ.
+- `scripts/make_parity_golden.py` builds its index and queries with
+  `searchengine.es_dsl`, the code the engine uses. The recorded scores did
+  not change.
+
 ## [0.1.0] - 2026-11-17
 
 ### Added

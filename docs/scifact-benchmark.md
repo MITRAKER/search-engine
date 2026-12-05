@@ -33,10 +33,16 @@ on the machine, background load, and query workload. The equal aggregate scores
 measure retrieval quality on this split. Query-level score parity is checked
 separately against the committed Elasticsearch fixture.
 
+These numbers were recorded with the first version of the script, which sent
+its own lean search requests. It now runs on `ElasticsearchEngine`, whose
+searches also return highlighted snippets and facet counts, so its
+Elasticsearch timings come out somewhat higher; the quality numbers do not
+change.
+
 ## Reproduce
 
 ```bash
-pip install -e .
+pip install -e ".[es]"
 docker compose up -d --wait
 curl -fL -o scifact.zip https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip
 python -m zipfile -e scifact.zip datasets
