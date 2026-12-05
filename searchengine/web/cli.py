@@ -70,13 +70,21 @@ def _as_in_a_url(host: str) -> str:
 
     The server compares the Host header with its allowed names as text, so
     an IPv6 address is also written the way browsers write it, in lower case
-    and shortest: 2001:DB8:0::5 becomes [2001:db8::5].
+    and shortest: 2001:DB8:0::5 becomes [2001:db8::5]. Browsers write an IPv4
+    address in IPv6 form in hex too, ::ffff:127.0.0.1 as [::ffff:7f00:1].
+    Recent versions of Python write that one dotted, so we build it ourselves.
     """
     try:
         address = ipaddress.ip_address(host)
-    except ValueError:  # a host name
+    except ValueError:  # a host name, or an address already in brackets
         return host
-    return f"[{address.compressed}]" if address.version == 6 else host
+    if address.version == 4:
+        return host
+    mapped = address.ipv4_mapped
+    if mapped is None:
+        return f"[{address.compressed}]"
+    bits = int(mapped)  # 32 bits, written as two groups of 16
+    return f"[::ffff:{bits >> 16:x}:{bits & 0xFFFF:x}]"
 
 
 def allowed_hosts(host: str, extra: Sequence[str]) -> list[str]:

@@ -236,6 +236,7 @@ def test_bad_arguments_are_refused(served, argv):
         ("myhost", ["localhost"], ["localhost", "127.0.0.1", "myhost"]),
         # An IPv6 address as a Host header holds it: in brackets, written as browsers write it.
         ("::1", ["2001:DB8:0::5"], ["localhost", "127.0.0.1", "[::1]", "[2001:db8::5]"]),
+        ("127.0.0.1", ["::ffff:127.0.0.1"], ["localhost", "127.0.0.1", "[::ffff:7f00:1]"]),
     ],
 )
 def test_allowed_hosts(host, extra, expected):
@@ -250,6 +251,8 @@ def test_allowed_hosts(host, extra, expected):
         ("::", 9000, "http://localhost:9000"),
         ("::1", 8000, "http://[::1]:8000"),
         ("2001:DB8:0::5", 8000, "http://[2001:db8::5]:8000"),
+        # An IPv4 address in IPv6 form: browsers write its last 32 bits in hex.
+        ("::ffff:127.0.0.1", 8000, "http://[::ffff:7f00:1]:8000"),
         ("myhost", 80, "http://myhost:80"),
     ],
 )
@@ -257,7 +260,7 @@ def test_the_page_url_is_one_a_browser_can_open(host, port, url):
     assert page_url(host, port) == url
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "2001:db8::5"])
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "2001:db8::5", "::ffff:127.0.0.1"])
 def test_the_printed_url_is_served(served, capsys, host):
     assert main(["--host", host]) == 0
     url = capsys.readouterr().out.split(" on ", 1)[1].split()[0]
