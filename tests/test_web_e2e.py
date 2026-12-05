@@ -429,6 +429,14 @@ def test_a_link_to_a_search_opens_it(page):
     expect(box(page)).to_have_value("search")
 
 
+@pytest.mark.parametrize("link", ["/?q=search&category=indexing", "/?q=search&page=2"])
+def test_the_results_tab_already_chosen_keeps_the_search(page, link):
+    page.goto(link)
+    expect(hits(page).first).to_be_visible()
+    page.get_by_role("button", name="Results", exact=True).click()
+    expect(page).to_have_url(re.compile(re.escape(link) + "$"))
+
+
 def test_a_search_the_engine_refuses_says_why(page, errors):
     search(page, " ".join(f"w{number}" for number in range(65)))  # 64 words at most
     expect(page.locator("#status")).to_have_class(re.compile(r"\berror\b"))

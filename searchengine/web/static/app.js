@@ -622,9 +622,12 @@ for (const name of ["engine", "ranker", "mode", "fuzzy"]) {
 }
 
 $("show-results").addEventListener("click", () => {
+  // The results are already shown: they stay, with their category and page.
+  const shown = readState();
+  if (shown.q && shown.view === "results") return;
   $("show-results").setAttribute("aria-pressed", "true");
   $("show-compare").setAttribute("aria-pressed", "false");
-  if (input.value.trim()) go({ ...readState(), ...formState(), view: "results" });
+  if (input.value.trim()) go({ ...formState(), view: "results" });
 });
 
 $("show-compare").addEventListener("click", () => {
