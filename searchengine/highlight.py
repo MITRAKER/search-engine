@@ -205,7 +205,10 @@ def snippet(
     """About ``length`` characters of the text, where the query's words are thickest.
 
     The snippet starts a little before its first match, for context, and is
-    cut between words; an ellipsis shows where text was left out. A text
+    cut between words; an ellipsis shows where text was left out. That first
+    match is always shown whole, as Elasticsearch shows it: a match longer
+    than the snippet, such as a long quoted phrase, ends it, and makes it
+    longer than ``length``, up to MAX_SNIPPET_LENGTH characters. A text
     without a match gives its opening, like Elasticsearch's ``no_match_size``.
     """
     _check(text, terms)
@@ -216,8 +219,16 @@ def snippet(
     if len(text) <= length:
         return mark(text, terms)
     matches = _matches(text, terms)
-    first = matches[_best_window(matches, length - length // 4)].start if matches else 0
-    start, end = _window(text, first, length)
+    best = _best_window(matches, length - length // 4) if matches else 0
+    start, end = _window(text, matches[best].start if matches else 0, length)
+    if matches and matches[best].end > end:
+        # Lucene's passage holds the match it starts with, however long, so
+        # the snippet does too. A run of overlapping phrases can be as long
+        # as the text, so the match is cut MAX_SNIPPET_LENGTH characters
+        # after the snippet's start.
+        held = matches[best]
+        end = min(held.end, start + MAX_SNIPPET_LENGTH)
+        matches = [*matches[:best], Span(held.term, held.start, end, held.position)]
     inside = [span for span in matches if start <= span.start and span.end <= end]
     segments = _segments(text, start, end, inside)
     if start > 0:

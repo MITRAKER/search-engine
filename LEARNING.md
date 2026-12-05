@@ -1327,7 +1327,10 @@ marks "Search-engines" in "Search-engines search", and not the last word.
 The same positions that let the engine match phrases (2.5) say where a
 phrase occurs: each term at the first one's position plus its offset in the
 query. Occurrences that overlap ("search search" in "search search search")
-merge into one mark; occurrences side by side stay two.
+merge into one mark; occurrences side by side stay two. A match longer than
+the window, such as a long quoted sentence, is still marked whole: the
+snippet grows to end with it, as Elasticsearch's passage always holds the
+match it starts with.
 
 **Safe by construction.** A snippet is not HTML. It is a list of segments,
 `[{"text": "An ", "match": false}, {"text": "inverted", "match": true}]`, and

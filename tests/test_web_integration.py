@@ -58,9 +58,16 @@ OPTIONS = [
 PHRASES = ['"inverted index"', '"search engine"', '"ranking function"']
 TYPOS = ["elastisearch", "levenstein", "lucen", "serch"]
 PREFIXES = ["inv", "inverted ind", "bm", "search eng", "Elastic", "zz"]
+# A phrase longer than a snippet (160 characters): both engines mark it whole.
+LONG_PHRASE = (
+    "Ranking functions such as BM25 weigh how often each term occurs in a document"
+    " against how rare it is across the whole collection, and they dampen the weight"
+    " of very long documents"
+)
 # Texts where marking can go wrong: phrases across punctuation, side by side,
-# overlapping, with a removed word inside, and characters HTML would read.
-# Each body is one sentence: Elasticsearch's snippet is the best sentence.
+# overlapping, with a removed word inside, longer than a snippet, and
+# characters HTML would read. Each body is one sentence: Elasticsearch's
+# snippet is the best sentence.
 TRICKY = [
     {"id": "a", "title": "Search the engine", "body": "Search engines and the search the engine"},
     {"id": "b", "title": "search engine search engine", "body": "search engine search engine"},
@@ -81,6 +88,7 @@ TRICKY = [
         "title": "The <b>search</b> & engine",
         "body": "a search engine, the search &amp; engine",
     },
+    {"id": "h", "title": "A long quote", "body": LONG_PHRASE},
 ]
 TRICKY_QUERIES = [
     '"search engine"',
@@ -92,6 +100,7 @@ TRICKY_QUERIES = [
     '"search"',
     "search engine",
     "inverted index index",
+    f'"{LONG_PHRASE}"',
 ]
 
 Answer = dict[str, Any]

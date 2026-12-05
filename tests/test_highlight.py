@@ -226,6 +226,45 @@ def test_a_match_far_into_a_text_without_spaces_starts_the_snippet():
     assert segments[:2] == [Segment(ELLIPSIS, False), Segment("index", True)]
 
 
+LONG_SENTENCE = (
+    "Inverted indexes map every term to the documents that contain it, and ranking"
+    " functions such as BM25 combine term frequency with inverse document frequency"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "query", "match"),
+    [
+        (
+            "An introduction to search engines. " + LONG_SENTENCE + ". It ends here.",
+            phrase(LONG_SENTENCE),
+            LONG_SENTENCE,
+        ),
+        ("Before the word " + "x" * 200 + " come a few more words", terms("x" * 200), "x" * 200),
+    ],
+    ids=["a long phrase", "a long word"],
+)
+def test_a_match_longer_than_the_snippet_is_marked_whole(text, query, match):
+    """As Elasticsearch marks it: Lucene's passage holds the match it starts with."""
+    segments = snippet(text, query)
+    assert marked(segments) == [match]
+    assert segments[-2:] == [Segment(match, True), Segment(ELLIPSIS, False)]  # it ends the snippet
+
+
+def test_a_run_of_overlapping_phrases_longer_than_the_snippet_is_marked_whole():
+    """Here the run is one match. Elasticsearch's passage holds only the first
+    phrase of it, and its mark stops where the passage ends."""
+    segments = snippet("search " * 40 + "end", phrase("search search"))
+    assert segments[-2:] == [Segment("search " * 39 + "search", True), Segment(ELLIPSIS, False)]
+
+
+def test_a_match_longer_than_the_longest_snippet_is_cut():
+    """A run of overlapping phrases can be as long as the text."""
+    text = "search " * 2_000
+    segments = snippet(text, phrase("search search"))
+    assert segments == [Segment(text[:MAX_SNIPPET_LENGTH], True), Segment(ELLIPSIS, False)]
+
+
 def test_only_the_start_of_a_very_long_text_is_searched():
     """Like Elasticsearch's highlighter: analysis is the costly part."""
     text = "a " * (MAX_ANALYZED_LENGTH // 2) + "index"
@@ -238,7 +277,8 @@ def test_snippet_is_a_piece_of_the_text(text, query, length):
     segments = snippet(text, terms(query), length)
     inner = [segment for segment in segments if segment.text != ELLIPSIS or segment.match]
     assert plain(inner) in text
-    assert len(plain(inner)) <= length
+    # A snippet is longer only to end with a match longer than the window.
+    assert len(plain(inner)) <= length or inner[-1].match
     for word in matches(segments):
         assert set(analyze(word)) <= terms(query)
 
