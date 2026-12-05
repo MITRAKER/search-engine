@@ -1404,11 +1404,17 @@ build step, so what you read in `static/` is what runs.
 - **Accessible**: real `<button>`s and `<label>`s, a skip link past the
   header, a status line that screen readers announce (`aria-live`), and the
   explanation as a table with column headers.
-- **Comfortable anywhere**: one column on a phone, where a word too long
-  for the screen, such as a chemical name in a title, breaks rather than
-  widening the page (`overflow-wrap: anywhere`); a dark theme that follows
-  the system's (`prefers-color-scheme`); and no animation for people who
-  ask for less motion (`prefers-reduced-motion`).
+- **Comfortable anywhere**: one column on a phone. A word too long for its
+  box, such as a chemical name, breaks rather than widening the page or
+  hiding its end (`overflow-wrap: anywhere`). That holds in every place
+  that shows words from the documents, the URL or the query: titles,
+  snippets, categories, ids, the status line, "Did you mean", the
+  suggestions, the comparison, the document's dialog and "Why this score?".
+  On a phone, the table that explains a score gives its column of words all
+  the room its numbers leave, so a word there breaks only when it cannot
+  fit. A dark theme follows the system's (`prefers-color-scheme`), and
+  there is no animation for people who ask for less motion
+  (`prefers-reduced-motion`).
 - **Compare the engines**: both rankings side by side, the places where they
   differ highlighted, and each score in the fewest digits that tell 32-bit
   floats apart, so equal means bit for bit. The digits are the ones

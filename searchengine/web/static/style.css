@@ -385,12 +385,14 @@ button.link:hover {
   overflow-wrap: anywhere;
 }
 
-/* Text from the documents shows in more places than the snippets: titles
-   (in the results, the suggestions, the comparison and the dialog),
-   categories, ids, the word that "Did you mean" offers, and the status line,
-   which repeats the chosen category. A word in them that is wider than its
-   box, such as a chemical name, breaks rather than running out of the box
-   and widening the page. */
+/* Words from the documents, the URL or the query show in more places than
+   the snippets and the document's text (whose rule is further down):
+   titles (in the results, the suggestions, the comparison and the dialog),
+   categories, ids, the word that "Did you mean" offers, the status line,
+   which repeats the chosen category, and "Why this score?", whose table
+   lists the query's words and whose lines from Elasticsearch name them. A
+   word wider than its box, such as a chemical name, breaks rather than
+   running out of the box, where it would widen the page or hide its end. */
 .hit-title,
 .facet,
 .meta,
@@ -398,7 +400,9 @@ button.link:hover {
 .document h2,
 .completions [role="option"],
 .status,
-.did-you-mean {
+.did-you-mean,
+.explanation td:first-child,
+.explanation pre {
   overflow-wrap: anywhere;
 }
 
@@ -627,6 +631,17 @@ a {
   .facet {
     width: auto;
     gap: 0.5rem;
+  }
+}
+
+/* On a phone held upright, the table that explains a score is wider than
+   its card, so the browser narrows its columns. A column whose words may
+   break would give way first, and even a short word, such as "invert",
+   would break. So the column of words takes all the room that the columns
+   of numbers leave: a word there breaks only when it cannot fit. */
+@media (max-width: 480px) {
+  .explanation td:first-child {
+    width: 100%;
   }
 }
 

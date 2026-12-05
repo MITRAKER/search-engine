@@ -23,6 +23,7 @@ Run only these:  pytest -m e2e
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import re
 import threading
@@ -51,7 +52,12 @@ from searchengine import InvertedIndex, SearchOptions
 from searchengine.datasets import load_jsonl
 from searchengine.web import ScratchBackend, create_app
 from searchengine.web.app import STATIC_DIR
-from searchengine.web.backends import EngineName, EngineUnavailableError, ResultPage
+from searchengine.web.backends import (
+    EngineName,
+    EngineUnavailableError,
+    Explanation,
+    ResultPage,
+)
 
 pytestmark = pytest.mark.e2e
 
@@ -71,10 +77,10 @@ NO_CATEGORY = {"id": "note", "title": "A note", "body": "On Solr, in no category
 # Words wider than a phone's screen, as SciFact holds them: chemical names in
 # its titles, and words run together in its abstracts, such as
 # "Conductingastudywithaninadequatesamplesize". RUN_TOGETHER is longer, so
-# that it is too wide in any font. It is the document's category too.
+# that it is too wide in any font. It is the document's id and category too.
 RUN_TOGETHER = "conductingastudywithaninadequatesamplesizeisnotonlyfutileitisalsounethical"
 LONG_WORDS = {
-    "id": "long",
+    "id": RUN_TOGETHER,
     "title": "Enhancement by 3-(triphenylmethylaminomethyl)pyridine",
     "body": f"A chemical name, written as one word, and {RUN_TOGETHER}.",
     "category": RUN_TOGETHER,
@@ -182,7 +188,8 @@ def server(answers: HeldAnswers) -> Iterator[str]:
 
 class StandIn(ScratchBackend):
     """Our engine again, in Elasticsearch's place: comparing takes two
-    engines. A test can take it down, as Elasticsearch can go down."""
+    engines. It explains a score in lines of text, as Elasticsearch does. A
+    test can take it down, as Elasticsearch can go down."""
 
     def __init__(self, index: InvertedIndex) -> None:
         super().__init__(index)
@@ -199,12 +206,17 @@ class StandIn(ScratchBackend):
             raise EngineUnavailableError("taken down by the test")
         return super().search(query, k=k, options=options, category=category)
 
+    def explain(self, query: str, doc_id: str, *, options: SearchOptions) -> Explanation:
+        explanation = super().explain(query, doc_id, options=options)
+        return dataclasses.replace(explanation, parts=[])  # the lines alone
+
 
 @pytest.fixture(scope="module")
 def stand_in() -> StandIn:
-    """The second engine, over the sample data and the hostile document."""
+    """The second engine, over the sample data, the hostile document and the
+    long words."""
     index = InvertedIndex()
-    index.add_many([*load_jsonl(), HOSTILE])
+    index.add_many([*load_jsonl(), HOSTILE, LONG_WORDS])
     return StandIn(index)
 
 
@@ -776,39 +788,106 @@ def test_the_page_fits_a_phone_screen(browser, server):
         context.close()
 
 
-def test_a_long_word_in_a_title_breaks_on_a_phone_screen(page):
-    page.set_viewport_size({"width": 360, "height": 740})
+# Long words come from the documents (LONG_WORDS), from the URL (a category)
+# and from what was typed (the query). Each must break where it shows, at
+# phone width: the page must not widen, and no box may hide a word's end
+# behind a sideways scroll.
+PHONE = {"width": 360, "height": 740}
+
+
+def fits_the_screen(page: Page) -> bool:
+    """Whether the page is no wider than the screen, so it does not scroll sideways."""
+    return bool(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"))
+
+
+def fits(element: Locator) -> bool:
+    """Whether what the element holds fits its box, with nothing to scroll to sideways."""
+    return bool(element.evaluate("(element) => element.scrollWidth <= element.clientWidth"))
+
+
+def lines(element: Locator) -> int:
+    """How many lines the element's text takes."""
+    return int(
+        element.evaluate(
+            """(element) => {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                return range.getClientRects().length;
+            }"""
+        )
+    )
+
+
+def test_long_words_in_the_results_break_on_a_phone_screen(open_page, two_engines):
+    page = open_page(two_engines)
+    page.set_viewport_size(PHONE)
+    page.goto(f"/?q=search+{RUN_TOGETHER}")
+    hit = hits(page).filter(has_text=LONG_WORDS["title"])
+    expect(hit.locator(".snippet mark")).to_have_text([RUN_TOGETHER])
+    expect(hit.locator(".category")).to_have_text(RUN_TOGETHER)
+    expect(hit.locator(".doc-id")).to_have_text(f"id {RUN_TOGETHER}")
+    expect(page.locator(".facet", has_text=RUN_TOGETHER)).to_be_visible()
+    expect(page.locator("#pager")).to_be_visible()  # it shows page numbers, 100 at most
+    hit.get_by_text("Why this score?").click()
+    words = hit.locator(".explanation td:first-child")  # our engine's table
+    expect(words).to_have_text([re.compile(f"^{RUN_TOGETHER[:40]}")])
+    assert fits(hit.locator(".explanation"))
+    assert fits_the_screen(page)
+    page.locator(".facet", has_text=RUN_TOGETHER).click()
+    expect(page.locator("#status")).to_contain_text(f"1 result in {RUN_TOGETHER} from")
+    assert fits_the_screen(page)
+    page.goto(f"/?q={RUN_TOGETHER[:-1]}x")  # one letter wrong
+    expect(page.locator("#did-you-mean")).to_contain_text(RUN_TOGETHER)
+    assert fits_the_screen(page)
+    page.goto(f"/?q={RUN_TOGETHER}&engine=es")
+    hits(page).first.get_by_text("Why this score?").click()
+    text = hits(page).first.locator(".explanation pre")  # Elasticsearch's lines
+    expect(text).to_contain_text(RUN_TOGETHER[:40])
+    assert fits(hits(page).first.locator(".explanation"))
+
+
+def test_the_usual_words_that_explain_a_score_stay_whole_on_a_phone_screen(page):
+    page.set_viewport_size(PHONE)
+    search(page, "phrase")
+    first = hits(page).first
+    first.get_by_text("Why this score?").click()
+    word = first.locator(".explanation td:first-child")
+    expect(word).to_have_text("phrase")  # wider than the column's heading, "Word"
+    assert lines(word) == 1
+
+
+def test_long_words_in_the_comparison_break_on_a_phone_screen(open_page, two_engines):
+    page = open_page(two_engines)
+    page.set_viewport_size(PHONE)
+    page.goto(f"/?q={RUN_TOGETHER}&view=compare")
+    titles = page.locator("#compare-view .ranking .title")
+    expect(titles).to_have_text([LONG_WORDS["title"], LONG_WORDS["title"]])  # one for each engine
+    expect(page.locator("#compare-view .ranking .score")).to_have_count(2)
+    # A title that runs out of its box can stay inside the padding around
+    # it, and so not widen the page: each box is checked.
+    assert [fits(title) for title in titles.all()] == [True, True]
+    assert fits_the_screen(page)
+
+
+def test_long_words_in_a_document_break_on_a_phone_screen(page):
+    page.set_viewport_size(PHONE)
     search(page, "triphenylmethylaminomethyl")
-    expect(hits(page)).to_have_count(1)
-    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     hits(page).first.locator(".open-document").click()
-    title = page.get_by_role("dialog").get_by_role("heading")
-    expect(title).to_have_text(LONG_WORDS["title"])
-    assert title.evaluate("(title) => title.scrollWidth <= title.clientWidth")
+    dialog = page.get_by_role("dialog", name=LONG_WORDS["title"])
+    expect(dialog.locator("#document-meta")).to_have_text(f"id {RUN_TOGETHER} · {RUN_TOGETHER}")
+    expect(dialog.locator("#document-text")).to_contain_text(RUN_TOGETHER)
+    assert fits(dialog.locator("#document-title"))
+    assert fits(dialog.locator("#document-meta"))
+    assert fits(dialog.locator("#document-text"))
+    assert fits(dialog)
 
 
 def test_a_long_word_in_a_suggested_title_breaks_on_a_phone_screen(page):
-    page.set_viewport_size({"width": 360, "height": 740})
+    page.set_viewport_size(PHONE)
     box(page).press_sequentially("triph")
     titles = page.get_by_role("listbox", name="Titles")
     expect(titles.get_by_role("option")).to_have_text([LONG_WORDS["title"]])
-    assert titles.evaluate("(titles) => titles.scrollWidth <= titles.clientWidth")
-
-
-@pytest.mark.parametrize(
-    ("link", "line"),
-    [
-        # The status line repeats the category chosen.
-        pytest.param(f"/?q=chemical&category={RUN_TOGETHER}", "#status", id="the chosen category"),
-        # "Did you mean" offers the word without its typo.
-        pytest.param(f"/?q={RUN_TOGETHER[:-1]}x", "#did-you-mean", id="did you mean"),
-    ],
-)
-def test_a_long_word_above_the_results_breaks_on_a_phone_screen(page, link, line):
-    page.set_viewport_size({"width": 360, "height": 740})
-    page.goto(link)
-    expect(page.locator(line)).to_contain_text(RUN_TOGETHER)
-    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert fits(titles)
 
 
 def test_the_page_follows_the_dark_color_scheme(page):
