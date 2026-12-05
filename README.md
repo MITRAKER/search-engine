@@ -202,8 +202,9 @@ Every pull request must pass:
   pinned by digest). Word queries must find the same documents with the same
   scores at any field weights; the few differences by design are
   [listed in LEARNING.md](LEARNING.md#44-where-the-two-engines-differ-on-purpose).
-  Through the web API too: the same hits, facets, completions and marked
-  words.
+  Through the web API too: the same hits, facets and marked words, and the
+  same titles to complete a prefix when no more than `k` documents match it,
+  `k` being how many completions were asked for.
 - **Benchmark**: both engines on SciFact, compared with the recorded report
   ([benchmarks/scifact.json](benchmarks/scifact.json)). Any quality score
   that moves fails the job; our metrics are checked against trec_eval's.

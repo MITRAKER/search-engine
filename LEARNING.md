@@ -1350,13 +1350,16 @@ stems nor drops stopwords: someone typing "the inv" means those words.
 ### 6.3 Where the two engines differ on the page
 
 Through the API, the engines return the same hits with the same scores, the
-same totals, facets, "did you mean" and completions, and mark the same
-words; `tests/test_web_integration.py` checks all of it on a live
-Elasticsearch. What differs, by design:
+same totals, facets and "did you mean", and mark the same words. The same
+titles complete a prefix when no more than `k` documents match it (`k` is
+how many completions were asked for), though maybe in another order.
+`tests/test_web_integration.py` checks all of it on a live Elasticsearch.
+What differs, by design:
 
 | | From scratch | Elasticsearch |
 |---|---|---|
 | Snippet | the ~160-character window where the query's words are thickest | the best-scoring sentence (its unified highlighter scores passages, which are sentences, with BM25) |
+| Completions | up to `k` titles: the shortest, then in alphabetical order | its first `k` hits by score, each title once, so maybe fewer than `k` titles; a one-word prefix scores every title alike, so they come in index order |
 | Fuzzy search, phrases on several fields | as in 4.4 | as in 4.4 |
 | Explanation | one part per word or phrase: idf, tf and the part's score | Elasticsearch's own explanation tree, as text |
 | TF-IDF | yes | not offered: the page disables it |

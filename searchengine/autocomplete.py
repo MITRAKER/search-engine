@@ -69,9 +69,13 @@ class TitleCompleter:
         """Up to ``k`` titles that hold every word typed, the last maybe in part.
 
         Shorter titles come first, then in alphabetical order, so the result
-        does not depend on the order the documents came in. (Elasticsearch
-        orders them by score, which also favors a short title.) A title that
-        several documents share is given once.
+        does not depend on the order the documents came in. A title that
+        several documents share is given once. Elasticsearch finds the same
+        titles but keeps its first ``k`` hits by score, and a one-word prefix
+        scores every title alike, so they come in index order; it also gives
+        a shared title once, after that cut. So the two engines give the
+        same titles only when no more than ``k`` documents match, and maybe
+        in another order (LEARNING.md, 6.3).
         """
         if not isinstance(prefix, str):
             raise TypeError("prefix must be a str")

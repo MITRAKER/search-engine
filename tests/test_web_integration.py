@@ -2,16 +2,18 @@
 
 Every request goes to both engines, and the answers must agree: the same
 hits in the same order with the same scores, the same totals, facets and
-"did you mean", the same words marked, the same completions, explanations
-and documents. test_web.py checks the API itself against a fake
-Elasticsearch.
+"did you mean", the same words marked, the same titles to complete a
+prefix, the same explanations and documents. test_web.py checks the API
+itself against a fake Elasticsearch.
 
 Where the engines differ by design (LEARNING.md, 4.4 and 6.3), only what
 they share is compared: a phrase over weighted fields scores differently;
 fuzzy search corrects each word to a real word on our engine but expands
-its stem on Elasticsearch; and a snippet is the best sentence on
-Elasticsearch, the window where the query's words are thickest on ours.
-In the sample's short texts, both snippets hold the same matches.
+its stem on Elasticsearch; a snippet is the best sentence on
+Elasticsearch, the window where the query's words are thickest on ours;
+and when more than k titles complete a prefix, each engine keeps its own
+k of them, in its own order. In the sample's short texts, both snippets
+hold the same matches.
 
 Like test_es_integration.py, these tests need a running Elasticsearch at
 $ES_URL; without one they are skipped, unless REQUIRE_ES=1 is set, as in CI.
@@ -28,6 +30,7 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 from searchengine import InvertedIndex, SearchOptions, analyze
+from searchengine.autocomplete import MAX_COMPLETIONS
 from searchengine.datasets import load_jsonl
 from searchengine.es_engine import ElasticsearchEngine
 from searchengine.web import ScratchBackend, create_app
@@ -57,7 +60,11 @@ OPTIONS = [
 ]
 PHRASES = ['"inverted index"', '"search engine"', '"ranking function"']
 TYPOS = ["elastisearch", "levenstein", "lucen", "serch"]
-PREFIXES = ["inv", "inverted ind", "bm", "search eng", "Elastic", "zz"]
+PREFIXES = ["inv", "inverted ind", "bm", "search eng", "Elastic", "zz"]  # one title at most
+# Prefixes that several titles complete. Elasticsearch keeps its first k by
+# score, and one word scores every title alike, so they come in index order;
+# our engine keeps the k shortest. Only which titles match is the same.
+SHARED_PREFIXES = ["s", "p", "r", "c", "search"]
 # A phrase longer than a snippet (160 characters): both engines mark it whole.
 LONG_PHRASE = (
     "Ranking functions such as BM25 weigh how often each term occurs in a document"
@@ -195,6 +202,14 @@ def test_fuzzy_search_finds_the_misspelled_word_on_both(api, typo):
 def test_the_same_completions(api, prefix):
     ours, theirs = both(api, "/api/autocomplete", prefix=prefix, k=5)
     assert ours == theirs
+
+
+@pytest.mark.parametrize("prefix", SHARED_PREFIXES)
+def test_a_prefix_with_many_titles_completes_to_the_same_titles(api, prefix):
+    """When k holds them all, though maybe in another order (LEARNING.md 6.3)."""
+    ours, theirs = both(api, "/api/autocomplete", prefix=prefix, k=MAX_COMPLETIONS)
+    assert 1 < len(ours["completions"]) < MAX_COMPLETIONS  # several, and k holds them all
+    assert sorted(ours["completions"]) == sorted(theirs["completions"])
 
 
 @pytest.mark.parametrize("query", [*QUERIES[:5], *PHRASES])
