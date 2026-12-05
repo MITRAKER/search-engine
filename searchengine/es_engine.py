@@ -43,7 +43,6 @@ from .es_dsl import (
 from .index import (
     DEFAULT_FIELDS,
     FACET_FIELD,
-    MAX_CATEGORY_LENGTH,
     SearchOptions,
     check_options,
     normalize_doc_id,
@@ -315,17 +314,18 @@ class ElasticsearchEngine:
 
         Nothing is sent. Returns the documents as they would be indexed, so a
         caller can check a whole file before it deletes an index. Each one is
-        checked as ``InvertedIndex.add`` checks it, which refuses text that
-        UTF-8 cannot encode (a lone surrogate, which JSON can hold), and also
-        for what Elasticsearch would refuse. Each of these raises a ValueError
-        that names the document and the field:
+        checked as ``InvertedIndex.add`` checks it, and for what Elasticsearch
+        would refuse. Each of these raises a ValueError that names the
+        document and the field:
 
         * a field name that is blank, starts with "_" (Elasticsearch's own
           fields, like _id) or holds a "." (a path into an object, which can
           clash with a mapped field, as "title.complete" does);
         * a category longer than MAX_CATEGORY_LENGTH characters, the longest
           the category filter takes (Lucene refuses a keyword of more than
-          32,766 bytes).
+          32,766 bytes), and text that UTF-8 cannot encode (a lone
+          surrogate, which JSON can hold): ``InvertedIndex.add`` refuses
+          those too.
 
         It also refuses a document of more than MAX_DOCUMENT_BYTES as JSON.
         What only the server knows can still fail a load: a full disk, a
@@ -353,11 +353,6 @@ class ElasticsearchEngine:
                     f"document {doc_id}: field {name!r}: Elasticsearch needs a name that is "
                     "not blank, does not start with '_' and holds no '.'"
                 )
-        if len(source.get(FACET_FIELD, "")) > MAX_CATEGORY_LENGTH:
-            raise ValueError(
-                f"document {doc_id}: field {FACET_FIELD!r} is longer than "
-                f"{MAX_CATEGORY_LENGTH} characters"
-            )
         size = _json_size(source)  # the encoding is the costly part: done once
         if size > MAX_DOCUMENT_BYTES:
             raise ValueError(

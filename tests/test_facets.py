@@ -96,6 +96,17 @@ def test_no_category_means_no_filter():
     check_category("x" * MAX_CATEGORY_LENGTH)
 
 
+def test_a_category_longer_than_the_filter_takes_is_refused_when_loaded():
+    """As the Elasticsearch loader refuses it: it would be a facet no one could choose."""
+    index = InvertedIndex()
+    longest = "c" * MAX_CATEGORY_LENGTH
+    index.add({"id": "1", "body": "index", "category": longest})
+    too_long = {"id": "2", "body": "index", "category": longest + "c"}
+    with pytest.raises(ValueError, match="document 2: field 'category' is longer than 256"):
+        index.add(too_long)
+    assert index.search_page("index", category=longest).total == 1
+
+
 @pytest.mark.parametrize(
     ("k", "error"),
     [(0, ValueError), (MAX_RESULTS + 1, ValueError), (True, TypeError), (1.0, TypeError)],

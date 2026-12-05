@@ -1309,7 +1309,9 @@ categories of all of them, and only then applies the category filter. So the
 counts still show what the other categories hold, and the user can switch
 with one click, as with Elasticsearch's `post_filter` (4.3). Equal counts are
 sorted by name in UTF-8 byte order, the order Lucene keeps its terms in, so
-the two engines list facets identically.
+the two engines list facets identically. Both engines refuse a document whose
+category is longer than the filter takes (256 characters): it would be a
+facet that no one could choose.
 
 **Snippets.** A results page shows each hit's title and a short piece of its
 text with the query's words marked. `highlight.py` finds the matches with the

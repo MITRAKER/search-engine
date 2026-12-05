@@ -195,6 +195,9 @@ def normalize_document(doc: Mapping[str, Any]) -> dict[str, str]:
     must be a string. No name or value may hold a lone surrogate: JSON can
     hold one, as the escape "\\ud800", but UTF-8 cannot encode it, so no
     answer that holds it could be sent, and Elasticsearch could not take it.
+    A category may be MAX_CATEGORY_LENGTH characters at most, the longest
+    the category filter takes: a longer one would be a facet that no one
+    could choose.
     """
     if not isinstance(doc, Mapping):
         raise TypeError(f"a document must be a mapping, not {type(doc).__name__}")
@@ -211,6 +214,11 @@ def normalize_document(doc: Mapping[str, Any]) -> dict[str, str]:
                 "which UTF-8 cannot encode"
             )
         stored[name] = value
+    if len(stored.get(FACET_FIELD, "")) > MAX_CATEGORY_LENGTH:
+        raise ValueError(
+            f"document {doc_id}: field {FACET_FIELD!r} is longer than "
+            f"{MAX_CATEGORY_LENGTH} characters"
+        )
     return stored
 
 
