@@ -25,9 +25,7 @@ from elasticsearch import Elasticsearch, NotFoundError
 from .analyzer import tokenize
 from .es_dsl import (
     ANALYZER,
-    FACET_FIELD,
     MAX_AUTOCOMPLETE,
-    MAX_CATEGORY_LENGTH,
     SPELLING_FIELD,
     QueryType,
     apply_suggestions,
@@ -44,6 +42,8 @@ from .es_dsl import (
 )
 from .index import (
     DEFAULT_FIELDS,
+    FACET_FIELD,
+    MAX_CATEGORY_LENGTH,
     SearchOptions,
     check_options,
     normalize_doc_id,
@@ -106,6 +106,12 @@ def _compared(settings: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _category(source: Mapping[str, Any]) -> str | None:
+    """A hit's category, if it has one."""
+    category = source.get(FACET_FIELD)
+    return None if category is None else str(category)
+
+
 @dataclass(frozen=True, slots=True)
 class EsHit:
     """One result. Snippets are HTML-escaped, with the matches in <mark> tags."""
@@ -114,6 +120,7 @@ class EsHit:
     score: float
     title: str
     highlights: dict[str, list[str]]
+    category: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,6 +468,7 @@ class ElasticsearchEngine:
                 score=float(hit["_score"]),
                 title=str(hit["_source"].get("title", "")),
                 highlights=dict(hit.get("highlight", {})),
+                category=_category(hit["_source"]),
             )
             for hit in response["hits"]["hits"]
         ]
@@ -490,6 +498,17 @@ class ElasticsearchEngine:
                 return dict(error.body)  # no such document (a missing index still raises)
             raise
         return dict(response.body)
+
+    def document(self, doc_id: str | int) -> dict[str, str] | None:
+        """The stored document with this id, or None if the index has none."""
+        doc_id = normalize_doc_id(doc_id)
+        try:
+            response = self.client.get(index=self.index, id=doc_id)
+        except NotFoundError as error:
+            if isinstance(error.body, dict) and error.body.get("found") is False:
+                return None  # no such document (a missing index still raises)
+            raise
+        return {str(name): str(value) for name, value in response.body["_source"].items()}
 
     def suggest(self, query: str) -> str | None:
         """'Did you mean ...?' from Elasticsearch's term suggester.

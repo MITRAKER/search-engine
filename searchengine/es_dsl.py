@@ -25,12 +25,16 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, Literal, TypeAlias
 
 from .analyzer import ENGLISH_STOPWORDS, MAX_TOKEN_LENGTH, Token, analyze_tokens, is_searchable
+from .highlight import SNIPPET_LENGTH
 from .index import (
     DEFAULT_FIELDS,
+    FACET_FIELD,
+    MAX_FACETS,
     MAX_QUERY_LENGTH,
     MAX_QUERY_TERMS,
     MAX_RESULTS,
     SearchOptions,
+    check_category,
     check_field_names,
     check_options,
     split_phrase,
@@ -42,13 +46,10 @@ ANALYZER: Final = "scratch_english"  # the same steps as analyzer.py
 WORDS_ANALYZER: Final = "scratch_words"  # the same, without stemming: real words, for spelling
 PLAIN_ANALYZER: Final = "plain"  # keeps every word: for autocomplete
 SPELLING_FIELD: Final = "spelling"
-FACET_FIELD: Final = "category"
 RESERVED_FIELDS: Final = frozenset({"id", SPELLING_FIELD, FACET_FIELD})
 # The tokenizer splits on this Java regex: runs of anything that is not a
 # letter (\p{L}), a combining mark (\p{M}) or a digit (\p{N}), in any script.
 WORD_SEPARATORS: Final = r"[^\p{L}\p{M}\p{N}]+"
-MAX_FACETS: Final = 50
-MAX_CATEGORY_LENGTH: Final = 256  # characters
 MAX_EXPLAIN_LINES: Final = 200
 MAX_PREFIX_LENGTH: Final = 256  # characters, for autocomplete
 MAX_AUTOCOMPLETE: Final = 20  # titles, at most, for one prefix
@@ -292,6 +293,20 @@ def _ranked(query: Mapping[str, Any], k: int) -> dict[str, Any]:
     return {"query": dict(query), "size": k, "sort": [{"_score": "desc"}, {"id": "asc"}]}
 
 
+def _highlight_field(name: str) -> dict[str, Any]:
+    """How one field is highlighted: a title whole, any other text as one snippet."""
+    if name == "title":
+        return {"number_of_fragments": 0}  # the whole field, its matches marked
+    # The best passage of about SNIPPET_LENGTH characters, or the field's
+    # opening when nothing in it matches, as highlight.snippet makes them.
+    return {
+        "fragment_size": SNIPPET_LENGTH,
+        "number_of_fragments": 1,
+        "order": "score",
+        "no_match_size": SNIPPET_LENGTH,
+    }
+
+
 def build_search_body(
     query: Mapping[str, Any], k: int, fields: Iterable[str], category: str | None
 ) -> dict[str, Any]:
@@ -303,19 +318,20 @@ def build_search_body(
     Results with the same score are sorted by id, as ``InvertedIndex`` does.
     """
     body = _ranked(query, k) | {
+        # Only what a results page shows: a document may be megabytes long.
+        "_source": {"includes": ["title", FACET_FIELD]},
         "aggs": {"facets": {"terms": {"field": FACET_FIELD, "size": MAX_FACETS}}},
         "highlight": {
             "encoder": "html",  # escape the document text, so snippets are safe in a page
             "pre_tags": [HIGHLIGHT_TAGS[0]],
             "post_tags": [HIGHLIGHT_TAGS[1]],
             "max_analyzed_offset": HIGHLIGHT_MAX_OFFSET,
-            "fields": {name: {} for name in check_field_names(fields)},
+            "fields": {name: _highlight_field(name) for name in check_field_names(fields)},
         },
         "track_total_hits": True,  # an exact count, not "10,000 or more"
     }
+    check_category(category)
     if category is not None:
-        if not isinstance(category, str) or not 0 < len(category) <= MAX_CATEGORY_LENGTH:
-            raise ValueError(f"category must be a str of 1 to {MAX_CATEGORY_LENGTH} characters")
         body["post_filter"] = {"term": {FACET_FIELD: category}}
     return body
 

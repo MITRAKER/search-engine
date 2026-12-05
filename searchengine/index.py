@@ -79,6 +79,11 @@ MAX_INDEX_BYTES: Final = 500_000_000
 _READ_CHUNK_BYTES: Final = 2**20
 MAX_DOC_ID_LENGTH: Final = 512  # Elasticsearch's limit for _id, in bytes
 FORMAT_VERSION: Final = 2
+# Facets: matching documents counted by the value of one stored field, as
+# Elasticsearch's "terms" aggregation counts them (see ``search_page``).
+FACET_FIELD: Final = "category"
+MAX_FACETS: Final = 50
+MAX_CATEGORY_LENGTH: Final = 256  # characters
 
 # term -> doc id -> field -> positions
 Postings: TypeAlias = dict[str, dict[str, dict[str, list[int]]]]
@@ -91,6 +96,18 @@ class Hit:
     doc_id: str
     score: float
     title: str
+
+
+@dataclass(frozen=True, slots=True)
+class SearchPage:
+    """What a search page shows: the best hits, how many matched, and facets.
+
+    ``facets`` maps each category to its number of matching documents.
+    """
+
+    hits: list[Hit]
+    total: int
+    facets: dict[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +276,22 @@ def check_options(options: SearchOptions) -> None:
     if not isinstance(options.fuzzy, bool) or not isinstance(options.lucene_norms, bool):
         raise TypeError("fuzzy and lucene_norms must be True or False")
     check_bm25_params(options.k1, options.b)
+
+
+def check_category(category: object) -> None:
+    """A category filter: None (no filter), or 1 to MAX_CATEGORY_LENGTH characters."""
+    if category is not None and (
+        not isinstance(category, str) or not 0 < len(category) <= MAX_CATEGORY_LENGTH
+    ):
+        raise ValueError(f"category must be a str of 1 to {MAX_CATEGORY_LENGTH} characters")
+
+
+def _check_k(k: object) -> None:
+    """How many results: an int from 1 to MAX_RESULTS."""
+    if isinstance(k, bool) or not isinstance(k, int):
+        raise TypeError("k must be an int")
+    if not 1 <= k <= MAX_RESULTS:
+        raise ValueError(f"k must be between 1 and {MAX_RESULTS}")
 
 
 def _follows_lucene(options: SearchOptions) -> bool:
@@ -743,12 +776,58 @@ class InvertedIndex:
         ties (see ``SearchOptions``). Ties are broken by document id, so
         results are always reproducible.
         """
-        if isinstance(k, bool) or not isinstance(k, int):
-            raise TypeError("k must be an int")
-        if not 1 <= k <= MAX_RESULTS:
-            raise ValueError(f"k must be between 1 and {MAX_RESULTS}")
+        _check_k(k)
+        clauses, weights, options = self._prepare(query, options, field_weights)
+        return self._best(self._score_docs(clauses, weights, options), k)
+
+    def search_page(
+        self,
+        query: str,
+        *,
+        k: int = 10,
+        options: SearchOptions | None = None,
+        field_weights: Mapping[str, float] | None = None,
+        category: str | None = None,
+    ) -> SearchPage:
+        """``search``, with what a search page shows around the hits.
+
+        ``total`` is how many documents match, and ``facets`` how many of
+        them are in each category (the ``category`` field): the
+        MAX_FACETS largest, largest first, then by name. With a
+        ``category``, only the matches in it are ranked and counted in
+        ``total``, while ``facets`` still counts every category. So a user
+        sees what the other categories hold, and can switch to one. That is
+        what Elasticsearch's ``post_filter`` does, and both engines give the
+        same answer, worked out in one pass over the matches.
+        """
+        _check_k(k)
+        check_category(category)
         clauses, weights, options = self._prepare(query, options, field_weights)
         scores = self._score_docs(clauses, weights, options)
+        facets = self._facets(scores)
+        if category is not None:
+            scores = {
+                doc_id: score
+                for doc_id, score in scores.items()
+                if self.docs[doc_id].get(FACET_FIELD) == category
+            }
+        return SearchPage(self._best(scores, k), len(scores), facets)
+
+    def _facets(self, doc_ids: Iterable[str]) -> dict[str, int]:
+        """The documents per category, as Elasticsearch's terms aggregation counts them.
+
+        A document without a category is not counted. Equal counts are in
+        name order, which for Python strings is the order of their UTF-8
+        bytes, the order Lucene keeps its terms in.
+        """
+        counts = Counter(
+            self.docs[doc_id][FACET_FIELD] for doc_id in doc_ids if FACET_FIELD in self.docs[doc_id]
+        )
+        top = heapq.nsmallest(MAX_FACETS, counts.items(), key=lambda item: (-item[1], item[0]))
+        return dict(top)
+
+    def _best(self, scores: Mapping[str, float], k: int) -> list[Hit]:
+        """The k best of the scored documents, best first, ties by id."""
         # Like Lucene's boolean queries, we add a document's clause scores in a
         # 64-bit float and round the sum to a 32-bit float (array("f") rounds
         # them all at once). Following Lucene, each clause score is already
