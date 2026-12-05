@@ -213,7 +213,9 @@ def _short_if_fuzzy(q: str, fuzzy: bool) -> None:
     of 40 letters take it a second, and 64 of 255 letters need more memory
     than its circuit breaker allows. Our engine compares each word it does
     not know with every indexed word of about its length. 256 characters
-    take Elasticsearch about 0.1 s at most, and still hold dozens of words.
+    still hold dozens of words, and the costliest such queries take either
+    engine about 2 s on SciFact's 5,183 abstracts: the limit bounds the
+    cost, it does not make it small.
     """
     if fuzzy and len(q) > MAX_FUZZY_QUERY_LENGTH:
         raise PydanticCustomError(
