@@ -19,7 +19,7 @@ const status = $("status");
 
 let engines = new Set(["scratch"]); // the engines the server runs
 let searchController = null; // aborts a search when a newer one starts
-let documentController = null; // and a document when another title is clicked
+let documentController = null; // aborts a document when another title is clicked
 let completeController = null;
 let completeTimer = 0;
 let shownSearch = null; // the URL's query (?q=...) whose search the page shows
@@ -110,8 +110,8 @@ async function api(path, params, signal) {
   try {
     body = await response.json();
   } catch (error) {
-    // Stopped by a newer request while the body was on its way: no error to
-    // show, as when it is stopped before the answer starts.
+    // Aborted while the body was on its way, by a newer search say: no error
+    // to show, as for an abort before the answer starts.
     if (error.name === "AbortError") throw error;
     body = null; // not JSON: say what the status was
   }

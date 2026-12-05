@@ -1424,8 +1424,8 @@ A search page shows text from documents, and any document may hold
 1. **No text ever becomes HTML.** The script puts text into the page with
    `textContent` and `createTextNode`, never `innerHTML`. A document's
    `<img src=x onerror=...>` is shown as those characters. A test reads the
-   script and fails if it uses any of the ways to turn a string into markup:
-   setting or adding to `innerHTML` or `outerHTML` (`=` or `+=`),
+   script and fails if it uses one of the usual ways to turn a string into
+   markup: setting or adding to `innerHTML` or `outerHTML` (`=` or `+=`),
    `insertAdjacentHTML`, `document.write`, `createContextualFragment`,
    `setHTMLUnsafe`, `parseHTMLUnsafe`, `DOMParser`, or an iframe's `srcdoc`.
    A browser test searches for a document full of markup, and checks that
