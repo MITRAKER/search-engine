@@ -261,8 +261,11 @@ async function showResults(state) {
   const where = state.category ? ` in ${state.category}` : "";
   showStatus(`${shown}${where} from ${engineName(state.engine)}, in ${result.took_ms.toFixed(1)} ms.`);
   drawSuggestion(state, result.suggestion);
-  drawFacets(state, result.facets);
-  document.querySelector(".facets").hidden = result.facets.length === 0;
+  // Documents with an empty category are counted, as Elasticsearch counts
+  // them, but the category filter cannot choose "": they get no button.
+  const facets = result.facets.filter((facet) => facet.category !== "");
+  drawFacets(state, facets);
+  document.querySelector(".facets").hidden = facets.length === 0;
   const hits = $("hits");
   clear(hits);
   if (result.total === 0) {

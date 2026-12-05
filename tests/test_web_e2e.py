@@ -42,6 +42,9 @@ HOSTILE = {
 }
 # An id that a URL path cannot carry: the browser takes it for the folder above.
 DOTS = {"id": "..", "title": "Two dots", "body": "Its id is two dots, which a path would resolve."}
+# An empty category: counted in the facets, as Elasticsearch counts it, but
+# the category filter takes 1 to 256 characters.
+NO_CATEGORY = {"id": "note", "title": "A note", "body": "On Solr, in no category.", "category": ""}
 STARTUP_SECONDS = 10
 
 
@@ -49,7 +52,7 @@ STARTUP_SECONDS = 10
 def server() -> Iterator[str]:
     """The app, served on a free port of this machine for the module's tests."""
     index = InvertedIndex()
-    index.add_many([*load_jsonl(), HOSTILE, DOTS])
+    index.add_many([*load_jsonl(), HOSTILE, DOTS, NO_CATEGORY])
     app = create_app(ScratchBackend(index), allowed_hosts=["127.0.0.1"])
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", ws="none")
     running = uvicorn.Server(config)
@@ -100,7 +103,7 @@ def page(browser: Browser, server: str, errors: list[str]) -> Iterator[Page]:
     tab.on("console", console)
     tab.on("pageerror", lambda error: errors.append(str(error)))
     tab.goto("/")
-    expect(tab.locator("#engines-info")).to_have_text("our engine: 27 documents")
+    expect(tab.locator("#engines-info")).to_have_text("our engine: 28 documents")
     yield tab
     context.close()
     assert errors == []
@@ -186,6 +189,12 @@ def test_a_category_narrows_the_results_and_all_categories_widens_them(page):
     expect(page.locator(".facet", has_text="indexing")).to_have_attribute("aria-pressed", "true")
     page.locator(".facet", has_text="All categories").click()
     expect(page.locator("#status")).to_have_text(re.compile(r"^12 results from"))
+
+
+def test_an_empty_category_is_not_offered(page):
+    search(page, "solr")
+    expect(hits(page)).to_have_count(2)  # "Apache Lucene", in infrastructure, and the note
+    expect(page.locator(".facet")).to_have_text(["All categories", "infrastructure1"])
 
 
 def test_results_come_ten_to_a_page(page):
