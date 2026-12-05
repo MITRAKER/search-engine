@@ -254,7 +254,12 @@ async function showResults(state) {
   try {
     result = await api("/api/search", searchParams(state), searchController.signal);
   } catch (error) {
-    if (error.name !== "AbortError") showError(error);
+    if (error.name !== "AbortError") {
+      showError(error);
+      // What is still on screen belongs to the search before: hide it.
+      $("results-view").hidden = true;
+      $("did-you-mean").hidden = true;
+    }
     return;
   }
   const shown = { 0: "No results", 1: "1 result" }[result.total] || `${result.total} results`;
@@ -302,7 +307,10 @@ async function showComparison(state) {
       api("/api/search", clean(searchParams(state, { ...common, engine: "es" })), signal),
     ]);
   } catch (error) {
-    if (error.name !== "AbortError") showError(error);
+    if (error.name !== "AbortError") {
+      showError(error);
+      $("compare-view").hidden = true; // the comparison before, not this one
+    }
     return;
   }
   showStatus(

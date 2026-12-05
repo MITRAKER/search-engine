@@ -25,20 +25,29 @@ import os
 import re
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl
 
 import pytest
 import uvicorn
-from playwright.sync_api import Browser, ConsoleMessage, Locator, Page, expect, sync_playwright
+from playwright.sync_api import (
+    Browser,
+    BrowserContext,
+    ConsoleMessage,
+    Locator,
+    Page,
+    expect,
+    sync_playwright,
+)
 from playwright.sync_api import Error as PlaywrightError
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from searchengine import InvertedIndex
+from searchengine import InvertedIndex, SearchOptions
 from searchengine.datasets import load_jsonl
 from searchengine.web import ScratchBackend, create_app
+from searchengine.web.backends import EngineName, EngineUnavailableError, ResultPage
 
 pytestmark = pytest.mark.e2e
 
@@ -144,6 +153,42 @@ def server(answers: HeldAnswers) -> Iterator[str]:
         yield url
 
 
+class StandIn(ScratchBackend):
+    """Our engine again, in Elasticsearch's place: comparing takes two
+    engines. A test can take it down, as Elasticsearch can go down."""
+
+    def __init__(self, index: InvertedIndex) -> None:
+        super().__init__(index)
+        self.down = False
+
+    @property
+    def name(self) -> EngineName:
+        return "es"
+
+    def search(
+        self, query: str, *, k: int, options: SearchOptions, category: str | None
+    ) -> ResultPage:
+        if self.down:
+            raise EngineUnavailableError("taken down by the test")
+        return super().search(query, k=k, options=options, category=category)
+
+
+@pytest.fixture(scope="module")
+def stand_in() -> StandIn:
+    """The second engine, over the sample data."""
+    index = InvertedIndex()
+    index.add_many(load_jsonl())
+    return StandIn(index)
+
+
+@pytest.fixture(scope="module")
+def two_engines(stand_in: StandIn) -> Iterator[str]:
+    """The app over our engine, and over the stand-in for Elasticsearch, served."""
+    app = create_app(ScratchBackend(stand_in.index), stand_in, allowed_hosts=["127.0.0.1"])
+    with serving(app) as url:
+        yield url
+
+
 @pytest.fixture(scope="module")
 def browser() -> Iterator[Browser]:
     with sync_playwright() as playwright:
@@ -166,22 +211,36 @@ def errors() -> list[str]:
 
 
 @pytest.fixture
-def page(browser: Browser, server: str, errors: list[str]) -> Iterator[Page]:
-    """The search page, loaded and started, in a fresh browser context."""
-    context = browser.new_context(base_url=server)
-    tab = context.new_page()
+def open_page(browser: Browser, errors: list[str]) -> Iterator[Callable[[str], Page]]:
+    """Opens the search page of a server, in a fresh browser context."""
+    contexts: list[BrowserContext] = []
 
     def console(message: ConsoleMessage) -> None:
         if message.type == "error":
             errors.append(message.text)
 
-    tab.on("console", console)
-    tab.on("pageerror", lambda error: errors.append(str(error)))
-    tab.goto("/")
-    expect(tab.locator("#engines-info")).to_have_text("our engine: 29 documents")
-    yield tab
-    context.close()
+    def opened(url: str) -> Page:
+        context = browser.new_context(base_url=url)
+        contexts.append(context)
+        tab = context.new_page()
+        tab.on("console", console)
+        tab.on("pageerror", lambda error: errors.append(str(error)))
+        tab.goto("/")
+        expect(tab.locator("#engines-info")).not_to_be_empty()  # the page has started
+        return tab
+
+    yield opened
+    for context in contexts:
+        context.close()
     assert errors == []
+
+
+@pytest.fixture
+def page(open_page: Callable[[str], Page], server: str) -> Page:
+    """The search page, loaded and started, in a fresh browser context."""
+    tab = open_page(server)
+    expect(tab.locator("#engines-info")).to_have_text("our engine: 29 documents")
+    return tab
 
 
 def box(page: Page) -> Locator:
@@ -328,6 +387,41 @@ def test_a_search_the_engine_refuses_says_why(page, errors):
         "Failed to load resource: the server responded with a status of 400 (Bad Request)"
     ]
     errors.clear()  # the browser logs the refused request: expected here
+
+
+def test_a_refused_search_leaves_nothing_of_the_last_one(page, errors):
+    search(page, "invertd index")
+    expect(hits(page)).to_have_count(6)
+    expect(page.locator("#did-you-mean")).to_be_visible()
+    search(page, " ".join(f"w{number}" for number in range(65)))
+    expect(page.locator("#status")).to_have_text(re.compile(r"^Sorry: .*64"))
+    expect(page.locator("#results-view")).to_be_hidden()
+    expect(page.locator("#did-you-mean")).to_be_hidden()
+    assert errors == [
+        "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+    ]
+    errors.clear()  # the browser logs the refused request: expected here
+
+
+def test_a_failed_comparison_leaves_nothing_of_the_last_one(
+    open_page, two_engines, stand_in, errors
+):
+    page = open_page(two_engines)
+    page.goto("/?q=inverted+index&view=compare")
+    expect(page.locator("#verdict")).to_have_text(re.compile(r"^Both engines return the same 6"))
+    stand_in.down = True
+    try:
+        search(page, "bm25")
+        expect(page.locator("#status")).to_have_text(
+            "Sorry: the search engine cannot be reached right now."
+        )
+        expect(page.locator("#compare-view")).to_be_hidden()
+    finally:
+        stand_in.down = False
+    assert errors == [
+        "Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+    ]
+    errors.clear()  # the browser logs the failed request: expected here
 
 
 # ---------- autocomplete ----------
