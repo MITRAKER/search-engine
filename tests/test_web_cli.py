@@ -180,6 +180,30 @@ def test_a_bad_data_file_is_a_one_line_error(served, capsys, tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("bad", "why"),
+    [
+        ('{"id": "1", "title": "Caf\\ud800", "body": "search"}', "holds a lone surrogate"),
+        (
+            '{"id": "1", "title": "t", "body": "search", "category": "' + "c" * 257 + '"}',
+            "is longer than 256 characters",
+        ),
+    ],
+)
+def test_a_document_the_page_could_not_serve_is_refused(served, capsys, tmp_path, bad, why):
+    # Unchecked, our engine would index both: but no answer holding the first
+    # could be encoded as UTF-8, and the second would be a facet that no one
+    # could choose.
+    data = tmp_path / "data.jsonl"
+    data.write_text(f"{GOOD_LINE}\n{bad}\n", encoding="utf-8")
+    assert main(["--data", str(data)]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("searchengine-web: error: document 1: ")
+    assert why in error
+    assert error.count("\n") == 1  # one line, no traceback
+    assert served.calls == []
+
+
+@pytest.mark.parametrize(
     "argv",
     [
         ["--index", "x"],
