@@ -1396,8 +1396,10 @@ build step, so what you read in `static/` is what runs.
 - **Accessible**: real `<button>`s and `<label>`s, a skip link past the
   header, a status line that screen readers announce (`aria-live`), and the
   explanation as a table with column headers.
-- **Comfortable anywhere**: one column on a phone, a dark theme that follows
-  the system's (`prefers-color-scheme`), and no animation for people who
+- **Comfortable anywhere**: one column on a phone, where a word too long
+  for the screen, such as a chemical name in a title, breaks rather than
+  widening the page (`overflow-wrap: anywhere`); a dark theme that follows
+  the system's (`prefers-color-scheme`); and no animation for people who
   ask for less motion (`prefers-reduced-motion`).
 - **Compare the engines**: both rankings side by side, the places where they
   differ highlighted, and each score in the fewest digits that tell 32-bit

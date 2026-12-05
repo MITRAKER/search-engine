@@ -45,6 +45,12 @@ DOTS = {"id": "..", "title": "Two dots", "body": "Its id is two dots, which a pa
 # An empty category: counted in the facets, as Elasticsearch counts it, but
 # the category filter takes 1 to 256 characters.
 NO_CATEGORY = {"id": "note", "title": "A note", "body": "On Solr, in no category.", "category": ""}
+# A title word wider than a phone's screen, as SciFact's titles hold.
+LONG_WORD = {
+    "id": "long",
+    "title": "Enhancement by 3-(triphenylmethylaminomethyl)pyridine",
+    "body": "A chemical name, written as one word.",
+}
 STARTUP_SECONDS = 10
 
 
@@ -52,7 +58,7 @@ STARTUP_SECONDS = 10
 def server() -> Iterator[str]:
     """The app, served on a free port of this machine for the module's tests."""
     index = InvertedIndex()
-    index.add_many([*load_jsonl(), HOSTILE, DOTS, NO_CATEGORY])
+    index.add_many([*load_jsonl(), HOSTILE, DOTS, NO_CATEGORY, LONG_WORD])
     app = create_app(ScratchBackend(index), allowed_hosts=["127.0.0.1"])
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", ws="none")
     running = uvicorn.Server(config)
@@ -103,7 +109,7 @@ def page(browser: Browser, server: str, errors: list[str]) -> Iterator[Page]:
     tab.on("console", console)
     tab.on("pageerror", lambda error: errors.append(str(error)))
     tab.goto("/")
-    expect(tab.locator("#engines-info")).to_have_text("our engine: 28 documents")
+    expect(tab.locator("#engines-info")).to_have_text("our engine: 29 documents")
     yield tab
     context.close()
     assert errors == []
@@ -352,6 +358,17 @@ def test_the_page_fits_a_phone_screen(browser, server):
         assert tab.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     finally:
         context.close()
+
+
+def test_a_long_word_in_a_title_breaks_on_a_phone_screen(page):
+    page.set_viewport_size({"width": 360, "height": 740})
+    search(page, "triphenylmethylaminomethyl")
+    expect(hits(page)).to_have_count(1)
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    hits(page).first.locator(".open-document").click()
+    title = page.get_by_role("dialog").get_by_role("heading")
+    expect(title).to_have_text(LONG_WORD["title"])
+    assert title.evaluate("(title) => title.scrollWidth <= title.clientWidth")
 
 
 def test_the_page_follows_the_dark_color_scheme(page):

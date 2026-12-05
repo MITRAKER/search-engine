@@ -385,6 +385,17 @@ button.link:hover {
   overflow-wrap: anywhere;
 }
 
+/* Titles, categories and ids come from the documents too. A word in them
+   that is wider than its box, such as a chemical name, breaks rather than
+   widening the page. */
+.hit-title,
+.facet,
+.meta,
+.ranking .title,
+.document h2 {
+  overflow-wrap: anywhere;
+}
+
 mark {
   background: var(--mark-bg);
   color: var(--mark-text);
