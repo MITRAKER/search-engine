@@ -647,11 +647,13 @@ for (const name of ["engine", "ranker", "mode", "fuzzy"]) {
 }
 
 $("show-results").addEventListener("click", () => {
+  // Pressed even when the results are already shown: with the box emptied,
+  // Compare can be pressed over them, to choose the view of the next search.
+  $("show-results").setAttribute("aria-pressed", "true");
+  $("show-compare").setAttribute("aria-pressed", "false");
   // The results are already shown: they stay, with their category and page.
   const shown = readState();
   if (shown.q && shown.view === "results") return;
-  $("show-results").setAttribute("aria-pressed", "true");
-  $("show-compare").setAttribute("aria-pressed", "false");
   if (input.value.trim()) go({ ...formState(), view: "results" });
 });
 

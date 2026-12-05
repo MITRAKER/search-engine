@@ -463,6 +463,20 @@ def test_the_results_tab_already_chosen_keeps_the_search(page, link):
     expect(page).to_have_url(re.compile(re.escape(link) + "$"))
 
 
+def test_the_results_tab_takes_back_compare_chosen_over_the_results(open_page, two_engines):
+    page = open_page(two_engines)
+    page.goto("/?q=inverted+index")
+    expect(hits(page)).to_have_count(6)
+    box(page).fill("")  # Compare then only chooses the view of the next search
+    page.get_by_role("button", name="Compare the engines").click()
+    results = page.get_by_role("button", name="Results", exact=True)
+    results.click()
+    expect(results).to_have_attribute("aria-pressed", "true")
+    search(page, "bm25")
+    expect(page).to_have_url(re.compile(r"/\?q=bm25$"))
+    expect(hits(page).first.locator(".hit-title")).to_have_text("BM25 ranking function")
+
+
 def test_a_search_the_engine_refuses_says_why(page, errors):
     search(page, " ".join(f"w{number}" for number in range(65)))  # 64 words at most
     expect(page.locator("#status")).to_have_class(re.compile(r"\berror\b"))
