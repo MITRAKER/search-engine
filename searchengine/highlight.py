@@ -241,10 +241,12 @@ def snippet(
 
     The snippet starts a little before its first match, for context, or
     earlier near the end of the text, so that it is not cut short there.
-    That first match is always shown whole, as Elasticsearch shows it: a
-    match longer than the snippet, such as a long quoted phrase, ends it,
-    and makes it longer than ``length``, up to MAX_SNIPPET_LENGTH
-    characters. The snippet is cut between words, and an ellipsis shows
+    That first match is shown whole, as Elasticsearch shows a long phrase
+    or word: a match longer than the snippet ends it, and makes it longer
+    than ``length``, up to MAX_SNIPPET_LENGTH characters, where the match
+    is cut, maybe inside a word. A run of overlapping phrases is one match
+    here; Elasticsearch shows only about ``length`` characters of it.
+    Otherwise the snippet is cut between words, and an ellipsis shows
     where text was left out. A text without a match gives its opening, like
     Elasticsearch's ``no_match_size``.
     """
@@ -260,9 +262,10 @@ def snippet(
     start, end = _window(text, matches[best].start if matches else 0, length)
     if matches and matches[best].end > end:
         # Lucene's passage holds the match it starts with, however long, so
-        # the snippet does too. A run of overlapping phrases can be as long
-        # as the text, so the match is cut MAX_SNIPPET_LENGTH characters
-        # after the snippet's start.
+        # the snippet does too, though a run of overlapping phrases is one
+        # match here and only its first phrase in Lucene. Such a run can be
+        # as long as the text, so the match is cut MAX_SNIPPET_LENGTH
+        # characters after the snippet's start.
         held = matches[best]
         end = min(held.end, start + MAX_SNIPPET_LENGTH)
         matches = [*matches[:best], Span(held.term, held.start, end, held.position)]

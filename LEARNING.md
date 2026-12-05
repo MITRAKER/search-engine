@@ -1271,17 +1271,21 @@ class SearchParams(BaseModel, extra="forbid"):
     size: int = Field(default=10, ge=1, le=MAX_PAGE_SIZE)
 ```
 
-A request that breaks a limit gets a **422** answer listing the problems,
-before our code runs. `extra="forbid"` refuses parameters the route does not
-know, so a typo like `rankr=tfidf` is an error, not silently ignored. The same
-types describe the API in OpenAPI form at `/api/openapi.json`, and check what
-each route returns.
+A request that breaks one of these limits gets a **422** answer listing the
+problems, before our code runs. `extra="forbid"` refuses parameters the
+route does not know, so a typo like `rankr=tfidf` is an error, not silently
+ignored. The same types describe the API in OpenAPI form at
+`/api/openapi.json`, and check what each route returns.
 
-A limit can depend on two parameters. A fuzzy query costs far more than a
-plain one: for each fuzzy word, Elasticsearch builds an automaton of the
-words within two edits of it, in each field, and 64 long words take it
-seconds. So with `fuzzy=true` a query may hold at most 256 characters. A
-`model_validator` checks that, because it sees all the parameters at once.
+A limit can depend on two parameters. On Elasticsearch a fuzzy word can
+cost far more than a plain one: for each fuzzy word, Elasticsearch builds an
+automaton of the words within two edits of it, in each field, and 64 long
+words take it seconds. So with `fuzzy=true` a query may hold at most 256
+characters. A `model_validator` checks that, because it sees all the
+parameters at once. On our engine the limit saves little: a plain query
+makes the same spelling scan, for "did you mean", for each word the index
+does not hold, so 64 such words (about 5 s on SciFact) cost it more than
+any fuzzy query the limit lets through.
 
 | Endpoint | Returns |
 |---|---|
@@ -1291,16 +1295,19 @@ seconds. So with `fuzzy=true` a query may hold at most 256 characters. A
 | `GET /api/documents?id=...` | one whole document. The id goes in the query, because a path cannot carry every id: a browser reads `..` as the folder above |
 | `GET /api/health` | each engine: up or down, and how many documents it holds |
 
-Every endpoint takes `engine=scratch` or `engine=es`. Errors are mapped to
-status codes a client can act on: **400** for an argument the engine refuses
-(too many words, say), **503** when Elasticsearch cannot be reached, **502**
-when it answers with an error. The details of a 502 or 503 go to the
-server's log, not to the client: an error message can leak internals.
+Every endpoint but `/api/health` takes `engine=scratch` or `engine=es`;
+`/api/health` takes no parameter and reports every engine the server runs.
+Errors are mapped to status codes a client can act on: **400** for an
+argument the engine refuses (too many words, say), **503** when
+Elasticsearch cannot be reached, **502** when it answers with an error. The
+details of a 502 or 503 go to the server's log, not to the client: an error
+message can leak internals.
 
 Paging asks the engine for the best `page * size` hits and returns the last
 `size` of them. That is how Elasticsearch's `from` and `size` work too, and
 why both cap how deep you can go (1,000 results here, 10,000 by default in
-Elasticsearch): page 100 costs as much as one page of 1,000.
+Elasticsearch; a request for a page past them gets a **400**): page 100
+costs as much as one page of 1,000.
 
 **One interface, two engines.** `backends.py` defines a `Protocol`, the
 methods the API needs, and each engine gets a class with those methods that
@@ -1339,7 +1346,10 @@ query. Occurrences that overlap ("search search" in "search search search")
 merge into one mark; occurrences side by side stay two. A match longer than
 the window, such as a long quoted sentence, is still marked whole: the
 snippet grows to end with it, as Elasticsearch's passage always holds the
-match it starts with.
+match it starts with. Up to a point: past 10,000 characters the match is
+cut, maybe inside a word. And a run of overlapping occurrences is one
+match here, marked whole; Elasticsearch marks such a run only up to the
+end of its passage, about 160 characters in.
 
 **Safe by construction.** A snippet is not HTML. It is a list of segments,
 `[{"text": "An ", "match": false}, {"text": "inverted", "match": true}]`, and
@@ -1366,7 +1376,7 @@ What differs, by design:
 
 | | From scratch | Elasticsearch |
 |---|---|---|
-| Snippet | the ~160-character window where the query's words are thickest | the best-scoring sentence (its unified highlighter scores passages, which are sentences, with BM25) |
+| Snippet | the ~160-character window where the query's words are thickest; a run of overlapping phrase occurrences is marked whole, up to 10,000 characters | the best-scoring sentence (its unified highlighter scores passages, which are sentences, with BM25); such a run only to the passage's end |
 | Completions | up to `k` titles: the shortest, then in alphabetical order | its first `k` hits by score, each title once, so maybe fewer than `k` titles; a one-word prefix scores every title alike, so they come in index order |
 | Fuzzy search, phrases on several fields | as in 4.4 | as in 4.4 |
 | Explanation | one part per word or phrase: idf, tf and the part's score | Elasticsearch's own explanation tree, as text |
@@ -1453,10 +1463,11 @@ A search page shows text from documents, and any document may hold
    with **DNS rebinding**, a page on `evil.example` points its own name at
    127.0.0.1 and then reads your server as if it were its own origin. The
    server answers only requests whose `Host` header names it
-   (`TrustedHostMiddleware`): `localhost`, `127.0.0.1` and the address given
-   to `--host` by default, more with `--allowed-host`. An IPv6 address is
-   allowed as a browser writes it, in brackets: `[::1]`. A rebound request
-   still says `evil.example`, and gets a 400.
+   (`TrustedHostMiddleware`): by default `localhost`, `127.0.0.1` and the
+   address given to `--host`, unless that address means every interface
+   (`0.0.0.0` or `::`, as in the container); `--allowed-host` adds more.
+   An IPv6 address is allowed as a browser writes it, in brackets: `[::1]`.
+   A rebound request still says `evil.example`, and gets a 400.
 4. **Listening on 127.0.0.1** by default, so other machines cannot reach it
    unless you choose `--host`.
 5. **Other headers**: `X-Content-Type-Options: nosniff` (a file is only ever
@@ -1584,9 +1595,11 @@ make e2e                                  # the page in a real browser
    does. Do the two engines now show the same snippets on SciFact?
 3. Add `search_after` paging to the Elasticsearch backend, and a "more
    results" button that uses it.
-4. Remove the `script-src 'self'` policy, inject a script as
-   `test_the_policy_stops_an_injected_inline_script` does, and watch it run.
-   Put the policy back.
+4. Change `script-src 'self'` to `script-src 'self' 'unsafe-inline'`,
+   inject a script as `test_the_policy_stops_an_injected_inline_script`
+   does, and watch it run. (Removing `script-src` alone runs nothing:
+   scripts then fall back to `default-src 'none'`, which also blocks the
+   page's own script.) Put the policy back.
 5. Add a test that the page has no accessibility violations, with axe-core
    injected through Playwright.
 6. Measure the API's latency under load with 20 concurrent clients. Where

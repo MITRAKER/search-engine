@@ -91,12 +91,13 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     searches. It works with the keyboard alone, at phone width, where a
     word too long for the screen breaks rather than widening the page, and
     in a dark color scheme.
-  - `GET /api/search`, `/api/autocomplete`, `/api/explain`,
-    `/api/documents?id=` and `/api/health`, each over our engine or, with
-    `engine=es`, Elasticsearch, and described at `/api/openapi.json`. Every
-    parameter has limits (a fuzzy query, which costs an engine far more than
-    a plain one, may be 256 characters at most), and a request that breaks
-    them gets a 422 answer that lists the problems.
+  - `GET /api/search`, `/api/autocomplete`, `/api/explain` and
+    `/api/documents?id=`, each over our engine or, with `engine=es`,
+    Elasticsearch, and `/api/health` over every engine, all described at
+    `/api/openapi.json`. Every parameter has limits (a fuzzy query may be
+    256 characters at most), and a request that breaks them gets a 422
+    answer that lists the problems; a request for a page past the first
+    1,000 results gets a 400.
   - `searchengine-web --es` serves Elasticsearch too, at `--es-url` or
     `$ES_URL`, and fills its index on the first run, as `searchengine` does.
     `--data` and `--scifact` choose the documents. `--host` and
@@ -118,10 +119,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     snippet of about 160 characters where they are thickest, as plain-text
     segments, never HTML. A phrase is marked only where it occurs, from its
     first word to its last, as Elasticsearch marks it, and a match longer
-    than the snippet is shown whole. Like Elasticsearch's highlighter, it
-    searches only the words that start in a text's first million UTF-16
-    code units. `analyzer.term_spans()` says where each searchable word of a
-    text is.
+    than the snippet is shown whole, up to 10,000 characters (a run of
+    overlapping phrases only on our engine). Like Elasticsearch's
+    highlighter, it searches only the words that start in a text's first
+    million UTF-16 code units. `analyzer.term_spans()` says where each
+    searchable word of a text is.
   - `searchengine.autocomplete.TitleCompleter`: titles that hold every word
     typed so far, the last one perhaps only begun, as Elasticsearch's
     `search_as_you_type` field finds them.
@@ -138,9 +140,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that logs an error fails its test.
 - Integration tests that send every API request to both engines on a real
   Elasticsearch and compare the answers: the same hits, scores, totals,
-  facets, marked words, explanations and documents, and the same titles to
-  complete a prefix when no more than `k` documents match it (Elasticsearch
-  keeps the first `k` it finds, our engine the `k` shortest).
+  facets, marked words, explained scores (for word queries) and documents,
+  and the same titles to complete a prefix when no more than `k` documents
+  match it (Elasticsearch keeps the first `k` it finds, our engine the `k`
+  shortest).
 - CI jobs for the browser tests and for the Docker image (both engines
   answer, from a user without root rights), and a step that serves the page,
   its script, stylesheet and icon from the built wheel. The release workflow

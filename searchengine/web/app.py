@@ -3,8 +3,10 @@
 FastAPI turns typed Python functions into an HTTP API. Each parameter of a
 route is read from the URL and checked against its type and limits; a
 request that breaks them gets a 422 answer that lists the problems, before
-our code runs. What a route returns is checked against its declared type
-and sent as JSON. The same types describe the API in OpenAPI form, at
+our code runs. (The search route itself refuses a page past the first
+MAX_RESULTS results, which depends on both page and size, with a 400.)
+What a route returns is checked against its declared type and sent as
+JSON. The same types describe the API in OpenAPI form, at
 /api/openapi.json.
 
     GET /                         the search page (static/index.html)
@@ -14,7 +16,8 @@ and sent as JSON. The same types describe the API in OpenAPI form, at
     GET /api/explain              why one document got its score
     GET /api/documents            one whole document, by its id
 
-Each takes ``engine=scratch`` (our engine, the default) or ``engine=es``.
+Each API route but /api/health takes ``engine=scratch`` (our engine, the
+default) or ``engine=es``; /api/health reports every engine.
 
 The page shows text from documents that nobody checked, so it is built to
 be safe whatever they hold:
@@ -205,16 +208,19 @@ def _status(backend: Backend) -> EngineOut:
 
 
 def _short_if_fuzzy(q: str, fuzzy: bool) -> None:
-    """Refuse a fuzzy query longer than MAX_FUZZY_QUERY_LENGTH: a 422, like any limit.
+    """Refuse a fuzzy query longer than MAX_FUZZY_QUERY_LENGTH, with a 422.
 
     Fuzzy work grows with every word. For each one, Elasticsearch builds an
     automaton of the words within two edits of it, in each field: 64 words
     of 40 letters take it a second, and 64 of 255 letters need more memory
-    than its circuit breaker allows. Our engine compares each word it does
-    not know with every indexed word of about its length. 256 characters
-    still hold dozens of words, and the costliest such queries take either
-    engine about 2 s on SciFact's 5,183 abstracts: the limit bounds the
-    cost, it does not make it small.
+    than its circuit breaker allows. 256 characters still hold dozens of
+    words, and the costliest such queries take it about 2 s on SciFact's
+    5,183 abstracts: the limit bounds that cost, it does not make it small.
+
+    Our engine compares each word it does not know with every indexed word
+    of about its length. It does that for a plain query too, to find "did
+    you mean", so the limit saves it little: a plain query of 64 such words
+    can take it about 5 s on SciFact, more than any fuzzy query let through.
     """
     if fuzzy and len(q) > MAX_FUZZY_QUERY_LENGTH:
         raise PydanticCustomError(

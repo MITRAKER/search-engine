@@ -37,7 +37,12 @@ The search page shows text from documents that nobody checked, so:
   web page elsewhere from reaching it through DNS rebinding, and it listens
   on 127.0.0.1 unless told otherwise.
 - Every parameter of the API has limits, checked before an engine sees it.
-  A fuzzy query, which costs an engine far more than a plain one, has a
-  lower length limit of its own.
+  A fuzzy query has a lower length limit of its own, 256 characters,
+  because Elasticsearch's fuzzy matching of long words can take it seconds,
+  or more memory than its circuit breaker allows. The limits bound a
+  query's cost but do not make it small: each word the index does not hold
+  is compared with the indexed words like it, for the fuzzy correction or
+  for "did you mean", so a plain query of 64 such words can take either
+  engine 4 to 5 seconds on SciFact.
 - The Docker image runs as a user without root rights. It and the
   Elasticsearch image are pinned by digest, and Dependabot proposes updates.

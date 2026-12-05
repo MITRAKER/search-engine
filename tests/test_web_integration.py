@@ -3,17 +3,17 @@
 Every request goes to both engines, and the answers must agree: the same
 hits in the same order with the same scores, the same totals, facets and
 "did you mean", the same words marked, the same titles to complete a
-prefix, the same explanations and documents. test_web.py checks the API
-itself against a fake Elasticsearch.
+prefix, the same explained scores and documents. test_web.py checks the
+API itself against a fake Elasticsearch.
 
 Where the engines differ by design (LEARNING.md, 4.4 and 6.3), only what
 they share is compared: a phrase over weighted fields scores differently;
 fuzzy search corrects each word to a real word on our engine but expands
 its stem on Elasticsearch; a snippet is the best sentence on
 Elasticsearch, the window where the query's words are thickest on ours;
-and when more than k titles complete a prefix, each engine keeps its own
-k of them, in its own order. In the sample's short texts, both snippets
-hold the same matches.
+and when more than k documents match a prefix, each engine keeps its own
+titles of them (Elasticsearch maybe fewer than k), in its own order. In
+the sample's short texts, both snippets hold the same matches.
 
 Like test_es_integration.py, these tests need a running Elasticsearch at
 $ES_URL; without one they are skipped, unless REQUIRE_ES=1 is set, as in CI.
