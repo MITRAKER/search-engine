@@ -1,15 +1,22 @@
 """Our scores against Elasticsearch's own, recorded in a golden file.
 
 tests/data/es_parity.json holds 42 documents with short, long and empty
-fields, 36 queries (single words, several words, AND mode, phrases, five
-field weightings) and the scores Elasticsearch 9.5.5 gave them. It also holds
+fields, 42 queries (single words, several words, repeated words, AND mode,
+phrases, five field weightings) and the scores Elasticsearch gave them. It also holds
 the terms Elasticsearch's copy of our analyzer made from 19 tricky texts.
 scripts/make_parity_golden.py recorded it from a real Elasticsearch, so these
-tests need no server.
+tests need no server. The file names the version that recorded it, and
+tests/test_repo_config.py checks that it is the one in docker-compose.yml.
 
 Long fields are the hard part: Lucene stores each length in one byte, so a
 document of 41 or more terms only scores the same when we round its length
 the same way (``SearchOptions.lucene_norms``).
+
+Every case is one where our engine matches Elasticsearch by design: words
+in OR and AND mode at any field weights, and phrases on one field with
+weight 1. Both engines compute in 32-bit floats, step by step, so the
+scores must be equal, not just close, and equal scores must come in the
+same order.
 """
 
 import json
@@ -18,18 +25,12 @@ from typing import Any
 
 import pytest
 
-from searchengine import InvertedIndex, SearchOptions, analyze_tokens
+from searchengine import Hit, InvertedIndex, SearchOptions, analyze_tokens
 from searchengine.index import MAX_RESULTS
+from searchengine.scoring import float32
 
 GOLDEN = json.loads((Path(__file__).parent / "data" / "es_parity.json").read_text("utf-8"))
 CASES = GOLDEN["cases"]
-
-# Lucene computes scores in 32-bit floats, which carry about 7 significant
-# digits. Every score here agrees to better than 2e-7; a wrong length or
-# statistic shows up as a difference of 1e-3 or more. (The documents here are
-# at most about 4 times the average length. Far longer ones lose digits in
-# Lucene's own float arithmetic: about 1e-6 at 20 times the average.)
-TOLERANCE = 1e-6
 
 
 @pytest.fixture(scope="module")
@@ -43,17 +44,13 @@ def case_id(case: dict[str, object]) -> str:
     return f"{case['query']}|{case['weights']}|{case['mode']}"
 
 
-def our_scores(
-    index: InvertedIndex, case: dict[str, Any], *, lucene_norms: bool = True
-) -> dict[str, float]:
+def our_hits(index: InvertedIndex, case: dict[str, Any], *, lucene_norms: bool = True) -> list[Hit]:
     options = SearchOptions(mode=case["mode"], lucene_norms=lucene_norms)
     weights = case["weights"]
-    hits = index.search(case["query"], k=MAX_RESULTS, options=options, field_weights=weights)
-    return {hit.doc_id: hit.score for hit in hits}
+    return index.search(case["query"], k=MAX_RESULTS, options=options, field_weights=weights)
 
 
 def test_golden_file_covers_long_fields_and_every_kind_of_query():
-    assert GOLDEN["elasticsearch"] == "9.5.5"
     longest = max(len(doc["body"].split()) for doc in GOLDEN["corpus"])
     assert longest > 1000  # far beyond the 40 terms Lucene stores exactly
     assert {case["mode"] for case in CASES} == {"or", "and"}
@@ -71,12 +68,12 @@ def test_terms_match_elasticsearch(text, terms):
 
 
 @pytest.mark.parametrize("case", CASES, ids=case_id)
-def test_scores_match_elasticsearch(golden_index, case):
-    ours = our_scores(golden_index, case)
-    theirs = dict(case["hits"])
-    assert ours.keys() == theirs.keys()
-    for doc_id, score in theirs.items():
-        assert ours[doc_id] == pytest.approx(score, rel=TOLERANCE), doc_id
+def test_scores_match_elasticsearch_bit_for_bit(golden_index, case):
+    """Elasticsearch writes each 32-bit score as the shortest decimal that
+    reads back as the same 32-bit float, so float32() of the recorded number
+    is its score, bit for bit."""
+    ours = [(hit.doc_id, hit.score) for hit in our_hits(golden_index, case)]
+    assert ours == [(doc_id, float32(score)) for doc_id, score in case["hits"]]
 
 
 def test_exact_lengths_do_not_match_elasticsearch(golden_index):
@@ -84,6 +81,6 @@ def test_exact_lengths_do_not_match_elasticsearch(golden_index):
     score differently. (This keeps the test above honest.)"""
     differences = []
     for case in CASES:
-        ours = our_scores(golden_index, case, lucene_norms=False)
+        ours = {hit.doc_id: hit.score for hit in our_hits(golden_index, case, lucene_norms=False)}
         differences += [abs(ours[doc_id] - score) / score for doc_id, score in case["hits"]]
     assert max(differences) > 0.01
