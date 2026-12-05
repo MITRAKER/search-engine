@@ -85,10 +85,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - The second Elasticsearch backend that came with #10
   (`searchengine.elasticsearch`) is replaced by `searchengine.es_engine`: one
-  backend, the one with exact scores and the index checks above. The SciFact
-  benchmark script from #10 now runs on it, and its recorded results, the
-  demo video and its commands stay.
-
+  backend, the one with exact scores and the index checks above. The demo
+  video and its commands stay.
+- The SciFact benchmark script from #10 is replaced by `searchengine-bench`,
+  which measures what it did and more. The script's first run, the one in
+  the demo video, stays in `docs/scifact-benchmark.md`.
 - BM25 scores (with `lucene_norms`, the default) are computed the way Lucene
   computes them: in 32-bit floats, rounded after every step. They now equal
   Elasticsearch's bit for bit, so documents that Elasticsearch scores equally
