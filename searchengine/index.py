@@ -21,6 +21,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import json
+import re
 from array import array
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -78,6 +79,8 @@ MAX_INDEX_BYTES: Final = 500_000_000
 # memory for its real size and one chunk, never for the largest file allowed.
 _READ_CHUNK_BYTES: Final = 2**20
 MAX_DOC_ID_LENGTH: Final = 512  # Elasticsearch's limit for _id, in bytes
+# A lone surrogate: JSON can hold one ("\ud800"), but UTF-8 cannot encode it.
+_LONE_SURROGATE: Final = re.compile(r"[\ud800-\udfff]")
 FORMAT_VERSION: Final = 2
 # Facets: matching documents counted by the value of one stored field, as
 # Elasticsearch's "terms" aggregation counts them (see ``search_page``).
@@ -189,7 +192,9 @@ def normalize_document(doc: Mapping[str, Any]) -> dict[str, str]:
     """Check a document and return the copy of it that gets stored.
 
     The id may be a str or an int and is stored as a str. Every other value
-    must be a string.
+    must be a string. No name or value may hold a lone surrogate: JSON can
+    hold one, as the escape "\\ud800", but UTF-8 cannot encode it, so no
+    answer that holds it could be sent, and Elasticsearch could not take it.
     """
     if not isinstance(doc, Mapping):
         raise TypeError(f"a document must be a mapping, not {type(doc).__name__}")
@@ -200,6 +205,11 @@ def normalize_document(doc: Mapping[str, Any]) -> dict[str, str]:
             continue
         if not isinstance(name, str) or not isinstance(value, str):
             raise TypeError(f"document {doc_id}: field {name!r} must be a string")
+        if _LONE_SURROGATE.search(name) or _LONE_SURROGATE.search(value):
+            raise ValueError(
+                f"document {doc_id}: field {name!r} holds a lone surrogate, "
+                "which UTF-8 cannot encode"
+            )
         stored[name] = value
     return stored
 

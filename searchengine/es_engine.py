@@ -65,8 +65,6 @@ BULK_CHUNK_SIZE: Final = 500  # documents per bulk request
 # Elasticsearch refuses a request.
 BULK_CHUNK_BYTES: Final = 10 * 2**20
 _INDEX_NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
-# A lone surrogate: JSON can hold one ("\ud800"), but UTF-8 cannot encode it.
-_LONE_SURROGATE: Final = re.compile(r"[\ud800-\udfff]")
 # The live settings that must be ours, as flat_settings() writes them, except
 # k1 and b, which are compared as numbers.
 _COMPARED_SETTINGS: Final = ("index.analysis.", "index.similarity.")
@@ -85,16 +83,9 @@ class IndexingError(RuntimeError):
 def _json_size(source: Mapping[str, str]) -> int:
     """The size of a document as it is sent: JSON, in UTF-8.
 
-    Text that UTF-8 cannot encode (a lone surrogate) is refused here.
+    ``normalize_document`` has refused text that UTF-8 cannot encode.
     """
-    try:
-        return len(json.dumps(source, ensure_ascii=False).encode("utf-8"))
-    except UnicodeEncodeError:
-        name = next((k for k, v in source.items() if _LONE_SURROGATE.search(k + v)), "")
-        raise ValueError(
-            f"document {source['id']}: field {name!r} holds a lone surrogate, "
-            "which UTF-8 cannot encode"
-        ) from None
+    return len(json.dumps(source, ensure_ascii=False).encode("utf-8"))
 
 
 def _compared(settings: Mapping[str, Any]) -> dict[str, Any]:
@@ -324,17 +315,17 @@ class ElasticsearchEngine:
 
         Nothing is sent. Returns the documents as they would be indexed, so a
         caller can check a whole file before it deletes an index. Each one is
-        checked like ``InvertedIndex.add``, and for what Elasticsearch would
-        refuse. Each of these raises a ValueError that names the document and
-        the field:
+        checked as ``InvertedIndex.add`` checks it, which refuses text that
+        UTF-8 cannot encode (a lone surrogate, which JSON can hold), and also
+        for what Elasticsearch would refuse. Each of these raises a ValueError
+        that names the document and the field:
 
         * a field name that is blank, starts with "_" (Elasticsearch's own
           fields, like _id) or holds a "." (a path into an object, which can
           clash with a mapped field, as "title.complete" does);
         * a category longer than MAX_CATEGORY_LENGTH characters, the longest
           the category filter takes (Lucene refuses a keyword of more than
-          32,766 bytes);
-        * text that UTF-8 cannot encode: a lone surrogate, which JSON can hold.
+          32,766 bytes).
 
         It also refuses a document of more than MAX_DOCUMENT_BYTES as JSON.
         What only the server knows can still fail a load: a full disk, a
