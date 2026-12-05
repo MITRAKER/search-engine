@@ -100,7 +100,10 @@ async function api(path, params, signal) {
   let body = null;
   try {
     body = await response.json();
-  } catch {
+  } catch (error) {
+    // Stopped by a newer request while the body was on its way: no error to
+    // show, as when it is stopped before the answer starts.
+    if (error.name === "AbortError") throw error;
     body = null; // not JSON: say what the status was
   }
   if (!response.ok || body === null) {

@@ -45,7 +45,7 @@ from playwright.sync_api import (
     sync_playwright,
 )
 from playwright.sync_api import Error as PlaywrightError
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from searchengine import InvertedIndex, SearchOptions
 from searchengine.datasets import load_jsonl
@@ -85,6 +85,7 @@ class Hold:
 
     path: str
     params: Mapping[str, str]  # query parameters the request must have
+    body_only: bool = False  # the headers go at once: only the body waits
     released: threading.Event = field(default_factory=threading.Event)
 
     def matches(self, scope: Scope) -> bool:
@@ -97,6 +98,16 @@ class Hold:
         """Wait, without blocking the server, until the test lets the answer go."""
         await asyncio.to_thread(self.released.wait, HOLD_SECONDS)
 
+    def body_held(self, send: Send) -> Send:
+        """send, except that the answer's body waits until the test lets it go."""
+
+        async def sending(message: Message) -> None:
+            if message["type"] == "http.response.body":
+                await self.wait()
+            await send(message)
+
+        return sending
+
 
 class HeldAnswers:
     """The app, with the answers a test chooses held back until it lets them go."""
@@ -106,9 +117,11 @@ class HeldAnswers:
         self.holds: tuple[Hold, ...] = ()  # read by the server thread: replaced, never changed
 
     @contextmanager
-    def held(self, path: str, **params: str) -> Iterator[None]:
-        """Hold back the answers to these requests until the block ends."""
-        hold = Hold(path, params)
+    def held(self, path: str, *, body_only: bool = False, **params: str) -> Iterator[None]:
+        """Hold back the answers to these requests until the block ends. With
+        body_only, their headers go at once and their bodies wait, as on a
+        slow network."""
+        hold = Hold(path, params, body_only)
         self.holds = (*self.holds, hold)
         try:
             yield
@@ -118,9 +131,13 @@ class HeldAnswers:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         hold = next((hold for hold in self.holds if hold.matches(scope)), None)
-        if hold is not None:
+        if hold is None:
+            await self.app(scope, receive, send)
+        elif hold.body_only:
+            await self.app(scope, receive, hold.body_held(send))
+        else:
             await hold.wait()
-        await self.app(scope, receive, send)
+            await self.app(scope, receive, send)
 
 
 @contextmanager
@@ -376,6 +393,22 @@ def test_back_to_the_start_page_stops_the_search_on_its_way(page, answers):
         with page.expect_event("requestfailed", lambda request: "/api/search" in request.url):
             page.go_back()  # its answer, let go after this, is never drawn
     expect(page.locator("#results-view")).to_be_hidden()
+
+
+def test_a_search_stopped_while_its_answer_arrives_shows_no_error(page, answers):
+    def first_search(request: Request) -> bool:
+        return "/api/search?q=inverted+index&" in request.url
+
+    with (
+        answers.held("/api/search", q="bm25"),
+        answers.held("/api/search", body_only=True, q="inverted index"),
+    ):
+        with page.expect_response(lambda response: first_search(response.request)):
+            search(page, "inverted index")  # its headers come, its body is held back
+        with page.expect_event("requestfailed", first_search):
+            search(page, "bm25")  # the newer search stops it
+        expect(page.locator("#status")).to_have_text("Searching…")  # for "bm25", and no error
+    expect(hits(page).first.locator(".hit-title")).to_have_text("BM25 ranking function")
 
 
 def test_a_link_to_a_search_opens_it(page):
