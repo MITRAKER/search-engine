@@ -266,6 +266,8 @@ jobs:
           curl -fsS "http://127.0.0.1:8765/api/search?q=inverted+index" | grep '"total":6'
           curl -fsS http://127.0.0.1:8765/ | grep "<title>Search engine</title>"
           curl -fsS http://127.0.0.1:8765/static/app.js > /dev/null
+          curl -fsS http://127.0.0.1:8765/static/style.css > /dev/null
+          curl -fsS http://127.0.0.1:8765/static/favicon.svg > /dev/null
           kill %1
 
   docker:

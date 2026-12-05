@@ -1505,7 +1505,8 @@ publishes it on 127.0.0.1. The `web` service has a **profile**, so a plain
 CI builds the image, starts it with Elasticsearch, and checks that the page
 and both engines answer, and that the server does not run as root. It also
 installs the built wheel in a clean environment and serves the page from it,
-which proves the HTML, script and stylesheet are inside the package.
+fetching each of its files, which proves the HTML, script, stylesheet and
+icon are inside the package.
 
 ### Try it
 
