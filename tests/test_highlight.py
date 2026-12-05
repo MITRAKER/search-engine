@@ -275,9 +275,28 @@ def test_a_match_longer_than_the_longest_snippet_is_cut():
 
 def test_only_the_start_of_a_very_long_text_is_searched():
     """Like Elasticsearch's highlighter: analysis is the costly part."""
-    text = "a " * (MAX_ANALYZED_LENGTH // 2) + "index"
+    text = "a " * (MAX_ANALYZED_LENGTH // 2 + 1) + "index"  # it starts at offset 1,000,000
     assert not matches(snippet(text, terms("index")))
     assert MAX_ANALYZED_LENGTH == HIGHLIGHT_MAX_OFFSET
+
+
+def test_a_word_that_starts_by_the_limit_is_marked_whole():
+    """As Elasticsearch marks it: it keeps each word that starts at offset
+    MAX_ANALYZED_LENGTH or before, though the word ends after it."""
+    text = "a " * (MAX_ANALYZED_LENGTH // 2) + "index"  # it starts at offset 999,998
+    assert matches(snippet(text, terms("index"))) == ["index"]
+    text = "a " * (MAX_ANALYZED_LENGTH // 2) + " index"  # 999,999: the last offset searched
+    assert matches(snippet(text, terms("index"))) == ["index"]
+
+
+def test_the_limit_counts_utf16_code_units():
+    """Like Java's offsets: an emoji counts twice, and a lone surrogate once."""
+    assert not matches(snippet("\U0001f600 " * 400_000 + "index tail", terms("index")))
+    emoji = "\U0001f600" * (MAX_ANALYZED_LENGTH // 2)  # 999,998 code units
+    assert matches(snippet(emoji + " index", terms("index"))) == ["index"]  # at 999,999
+    assert not matches(snippet(emoji + "  index", terms("index")))  # at 1,000,000
+    surrogates = "\ud800" * (MAX_ANALYZED_LENGTH - 1)
+    assert matches(snippet(surrogates + " index", terms("index"))) == ["index"]  # at 999,999
 
 
 @given(st.text(max_size=300), st.text(max_size=20), st.integers(1, 120))

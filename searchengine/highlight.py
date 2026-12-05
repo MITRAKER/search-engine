@@ -27,12 +27,13 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from .analyzer import Span, Token, term_spans
+from .analyzer import MAX_TOKEN_LENGTH, Span, Token, term_spans
 
 SNIPPET_LENGTH: Final = 160  # characters: about two lines of a results page
 MAX_SNIPPET_LENGTH: Final = 10_000
 # Like Elasticsearch (es_dsl.HIGHLIGHT_MAX_OFFSET), only the start of a very
-# long text is searched for matches: analyzing is the costly part.
+# long text is searched for matches, the words that start at this offset or
+# before (see _searched_spans): analyzing is the costly part.
 MAX_ANALYZED_LENGTH: Final = 999_999
 ELLIPSIS: Final = "…"
 # Elasticsearch's snippets are HTML: escaped text, with each match in <mark> tags.
@@ -106,15 +107,47 @@ def _phrase_matches(spans: Sequence[Span], phrase: Phrase) -> list[Span]:
     return found
 
 
+def _utf16_length(text: str) -> int:
+    """How many UTF-16 code units Java counts in the text: two for an emoji.
+
+    "surrogatepass" counts a lone surrogate as one unit, as Java does,
+    where UTF-16 would refuse it.
+    """
+    if text.isascii():
+        return len(text)
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _searched_spans(text: str) -> list[Span]:
+    """The searchable words of the text, as far as Elasticsearch's highlighter reads it.
+
+    Lucene keeps each word that starts at offset MAX_ANALYZED_LENGTH or
+    before, whole, and drops the rest. Its offsets count UTF-16 code units,
+    as Java does, so an emoji counts twice.
+    """
+    # A word that is kept has at most MAX_TOKEN_LENGTH characters, so this
+    # much of the text holds it whole, and the character after it.
+    spans = term_spans(text[: MAX_ANALYZED_LENGTH + MAX_TOKEN_LENGTH + 1])
+    kept: list[Span] = []
+    offset, position = 0, 0  # text[position] starts at UTF-16 offset ``offset``
+    for span in spans:
+        offset += _utf16_length(text[position : span.start])
+        position = span.start
+        if offset > MAX_ANALYZED_LENGTH:
+            break
+        kept.append(span)
+    return kept
+
+
 def _matches(text: str, terms: Collection[str] | Phrase) -> list[Span]:
     """Where the text (its start, if it is very long) matches the query's terms or phrase."""
     if isinstance(terms, Phrase):
         if not terms.terms:
             return []
-        return _phrase_matches(term_spans(text[:MAX_ANALYZED_LENGTH]), terms)
+        return _phrase_matches(_searched_spans(text), terms)
     if not terms:
         return []
-    return [span for span in term_spans(text[:MAX_ANALYZED_LENGTH]) if span.term in terms]
+    return [span for span in _searched_spans(text) if span.term in terms]
 
 
 def _segments(text: str, start: int, end: int, matches: Sequence[Span]) -> list[Segment]:
