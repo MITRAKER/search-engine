@@ -410,7 +410,7 @@ function explanationTable(result) {
 async function openDocument(engine, id) {
   const dialog = $("document");
   try {
-    const doc = await api(`/api/documents/${encodeURIComponent(id)}`, { engine });
+    const doc = await api("/api/documents", { id, engine });
     $("document-title").textContent = doc.fields.title || `Document ${doc.id}`;
     const meta = [`id ${doc.id}`];
     if (doc.fields.category) meta.push(doc.fields.category);

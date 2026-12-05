@@ -1288,7 +1288,7 @@ seconds. So with `fuzzy=true` a query may hold at most 256 characters. A
 | `GET /api/search` | a page of hits (title and snippet as marked segments), the total, facets, "did you mean", the time taken |
 | `GET /api/autocomplete` | titles that complete what was typed |
 | `GET /api/explain` | why one document got its score |
-| `GET /api/documents/{id}` | one whole document |
+| `GET /api/documents?id=...` | one whole document. The id goes in the query, because a path cannot carry every id: a browser reads `..` as the folder above |
 | `GET /api/health` | each engine: up or down, and how many documents it holds |
 
 Every endpoint takes `engine=scratch` or `engine=es`. Errors are mapped to

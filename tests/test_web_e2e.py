@@ -40,6 +40,8 @@ HOSTILE = {
     "body": "<script>document.title = 'pwned'</script> A hostile body.",
     "category": "<i>tests</i>",
 }
+# An id that a URL path cannot carry: the browser takes it for the folder above.
+DOTS = {"id": "..", "title": "Two dots", "body": "Its id is two dots, which a path would resolve."}
 STARTUP_SECONDS = 10
 
 
@@ -47,7 +49,7 @@ STARTUP_SECONDS = 10
 def server() -> Iterator[str]:
     """The app, served on a free port of this machine for the module's tests."""
     index = InvertedIndex()
-    index.add_many([*load_jsonl(), HOSTILE])
+    index.add_many([*load_jsonl(), HOSTILE, DOTS])
     app = create_app(ScratchBackend(index), allowed_hosts=["127.0.0.1"])
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", ws="none")
     running = uvicorn.Server(config)
@@ -98,7 +100,7 @@ def page(browser: Browser, server: str, errors: list[str]) -> Iterator[Page]:
     tab.on("console", console)
     tab.on("pageerror", lambda error: errors.append(str(error)))
     tab.goto("/")
-    expect(tab.locator("#engines-info")).to_have_text("our engine: 26 documents")
+    expect(tab.locator("#engines-info")).to_have_text("our engine: 27 documents")
     yield tab
     context.close()
     assert errors == []
@@ -286,6 +288,14 @@ def test_a_title_opens_the_whole_document_and_escape_closes_it(page):
     expect(dialog.locator("#document-text")).to_contain_text("maps every term")
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
+
+
+def test_a_document_opens_whatever_its_id(page):
+    search(page, "dots")
+    hits(page).first.get_by_role("button", name="Two dots").click()
+    dialog = page.get_by_role("dialog", name="Two dots")
+    expect(dialog).to_be_visible()
+    expect(dialog.locator("#document-meta")).to_have_text("id ..")
 
 
 # ---------- safety ----------

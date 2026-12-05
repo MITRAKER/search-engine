@@ -347,13 +347,16 @@ def test_explain_needs_a_query_and_an_id(client):
 # ---------- documents ----------
 
 
+ODD_IDS = ["..", ".", "1\n", "x\ny"]  # ids that a URL path cannot carry
+
+
 def test_a_whole_document(client, sample_index):
-    body = client.get("/api/documents/1").json()
+    body = client.get("/api/documents", params={"id": "1"}).json()
     assert body == {"id": "1", "engine": "scratch", "fields": sample_index.docs["1"]}
 
 
 def test_a_missing_document_is_404(client):
-    response = client.get("/api/documents/no%2Fsuch")
+    response = client.get("/api/documents", params={"id": "no/such"})
     assert response.status_code == 404
     assert response.json() == {"detail": "no document with this id"}
 
@@ -361,9 +364,31 @@ def test_a_missing_document_is_404(client):
 def test_a_document_from_elasticsearch(es):
     client, fake = es
     fake.stored["a/b"] = {"id": "a/b", "title": "Slash"}
-    body = client.get("/api/documents/a/b", params={"engine": "es"}).json()
+    body = client.get("/api/documents", params={"id": "a/b", "engine": "es"}).json()
     assert body == {"id": "a/b", "engine": "es", "fields": {"id": "a/b", "title": "Slash"}}
-    assert client.get("/api/documents/zz", params={"engine": "es"}).status_code == 404
+    assert client.get("/api/documents", params={"id": "zz", "engine": "es"}).status_code == 404
+
+
+@pytest.fixture(scope="module")
+def odd_ids() -> TestClient:
+    """Our engine, holding documents with the odd ids, and document "1"."""
+    index = InvertedIndex()
+    index.add_many([{"id": doc_id, "title": f"Document {doc_id!r}"} for doc_id in ["1", *ODD_IDS]])
+    return TestClient(create_app(ScratchBackend(index)))
+
+
+@pytest.mark.parametrize("doc_id", ODD_IDS)
+def test_any_document_id_can_be_fetched(odd_ids, doc_id):
+    """A query parameter carries any id. In the URL's path, a browser takes
+    ".." and "." for folders, and the router stopped at a newline, so "1"
+    and a newline fetched document "1"."""
+    body = odd_ids.get("/api/documents", params={"id": doc_id}).json()
+    assert body["fields"] == {"id": doc_id, "title": f"Document {doc_id!r}"}
+
+
+@pytest.mark.parametrize("params", [{}, {"id": ""}])
+def test_a_document_needs_an_id(client, params):
+    assert client.get("/api/documents", params=params).status_code == 422
 
 
 # ---------- the page, and the headers of every answer ----------
@@ -427,7 +452,7 @@ def test_the_api_is_described_in_openapi_form(client):
         "/api/search",
         "/api/autocomplete",
         "/api/explain",
-        "/api/documents/{doc_id}",
+        "/api/documents",
     }
     assert client.get("/docs").status_code == 404  # its page would need scripts from a CDN
 

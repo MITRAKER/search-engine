@@ -170,7 +170,7 @@ def test_serves_scifact(served, tmp_path):
     record = {"doc_id": 4983, "title": "Microstructural development", "abstract": ["One.", "Two."]}
     (tmp_path / "corpus.jsonl").write_text(json.dumps(record) + "\n", "utf-8")
     assert main(["--scifact", str(tmp_path)]) == 0
-    body = served.client.get("/api/documents/4983").json()
+    body = served.client.get("/api/documents", params={"id": "4983"}).json()
     assert body["fields"]["body"] == "One. Two."
 
 

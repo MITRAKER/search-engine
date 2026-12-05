@@ -60,6 +60,7 @@ OPTIONS = [
 ]
 PHRASES = ['"inverted index"', '"search engine"', '"ranking function"']
 TYPOS = ["elastisearch", "levenstein", "lucen", "serch"]
+ODD_IDS = ["..", ".", "1\n", "x\ny"]  # ids that a URL path cannot carry
 PREFIXES = ["inv", "inverted ind", "bm", "search eng", "Elastic", "zz"]  # one title at most
 # Prefixes that several titles complete. Elasticsearch keeps its first k by
 # score, and one word scores every title alike, so they come in index order;
@@ -229,7 +230,7 @@ def test_a_document_that_does_not_match_is_explained_as_such(api):
 
 @pytest.mark.parametrize("doc_id", ["1", "13", "25"])
 def test_the_same_documents(api, doc_id):
-    ours, theirs = both(api, f"/api/documents/{doc_id}")
+    ours, theirs = both(api, "/api/documents", id=doc_id)
     assert ours["fields"] == theirs["fields"]
     assert ours["fields"]["id"] == doc_id
 
@@ -263,8 +264,33 @@ def test_the_same_marks_as_elasticsearch_piece_for_piece(tricky, query):
 
 def test_a_missing_document_is_404_on_both(api):
     for engine in ("scratch", "es"):
-        response = api.get("/api/documents/404", params={"engine": engine})
+        response = api.get("/api/documents", params={"id": "404", "engine": engine})
         assert response.status_code == 404
+
+
+@pytest.fixture(scope="module")
+def odd_ids() -> Iterator[TestClient]:
+    """The app over both engines, holding documents with ids that a URL path
+    cannot carry, next to document "1"."""
+    documents = [{"id": doc_id, "title": f"Document {doc_id!r}"} for doc_id in ["1", *ODD_IDS]]
+    es = live_client()
+    engine = ElasticsearchEngine(es, index=f"test-web-ids-{os.getpid()}")
+    try:
+        engine.create_index(recreate=True)
+        engine.index_documents(documents)
+        index = InvertedIndex()
+        index.add_many(documents)
+        with TestClient(create_app(ScratchBackend(index), ElasticsearchBackend(engine))) as client:
+            yield client
+    finally:
+        engine.delete_index()
+        es.close()
+
+
+@pytest.mark.parametrize("doc_id", ODD_IDS)
+def test_any_document_id_is_served_by_both_engines(odd_ids, doc_id):
+    ours, theirs = both(odd_ids, "/api/documents", id=doc_id)
+    assert ours["fields"] == theirs["fields"] == {"id": doc_id, "title": f"Document {doc_id!r}"}
 
 
 def test_the_command_creates_the_index_once_and_then_reuses_it(monkeypatch):

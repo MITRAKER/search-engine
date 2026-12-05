@@ -12,7 +12,7 @@ and sent as JSON. The same types describe the API in OpenAPI form, at
     GET /api/search               a page of results, with snippets and facets
     GET /api/autocomplete         titles that complete what the user typed
     GET /api/explain              why one document got its score
-    GET /api/documents/{id}       one whole document
+    GET /api/documents            one whole document, by its id
 
 Each takes ``engine=scratch`` (our engine, the default) or ``engine=es``.
 
@@ -38,7 +38,6 @@ from types import MappingProxyType
 from typing import Annotated, Any, Final, Literal, Self
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi import Path as PathParam
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
@@ -262,6 +261,10 @@ class CompleteParams(BaseModel, extra="forbid"):
 
 
 class DocumentParams(BaseModel, extra="forbid"):
+    # A query parameter, not a part of the path, so that any id gets through:
+    # in a path, a browser takes ".." and "." for folders, and the router
+    # stops at a newline.
+    id: str = Field(min_length=1, max_length=MAX_DOC_ID_LENGTH, description="a document id")
     engine: EngineName = "scratch"
 
 
@@ -341,18 +344,14 @@ class _Api:
             lines=explanation.lines,
         )
 
-    def document(
-        self,
-        doc_id: Annotated[str, PathParam(min_length=1, max_length=MAX_DOC_ID_LENGTH)],
-        params: Annotated[DocumentParams, Query()],
-    ) -> DocumentOut:
+    def document(self, params: Annotated[DocumentParams, Query()]) -> DocumentOut:
         """One whole document, as it was indexed."""
         backend = self._backend(params.engine)
         with _http_errors():
-            fields = backend.document(doc_id)
+            fields = backend.document(params.id)
         if fields is None:
             raise HTTPException(404, "no document with this id")
-        return DocumentOut(id=doc_id, engine=params.engine, fields=fields)
+        return DocumentOut(id=params.id, engine=params.engine, fields=fields)
 
 
 def _page() -> FileResponse:
@@ -443,7 +442,7 @@ def create_app(
         "/api/explain", api.explain, methods=["GET"], responses=bad_request | engine_errors
     )
     app.add_api_route(
-        "/api/documents/{doc_id:path}",
+        "/api/documents",
         api.document,
         methods=["GET"],
         responses=bad_request | engine_errors | {404: {"description": "no such document"}},
