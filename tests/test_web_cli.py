@@ -6,6 +6,7 @@ gets the app the command would serve, and no server starts.
 
 import json
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import uvicorn
 from elastic_transport import ConnectionError as TransportConnectionError
 from fastapi.testclient import TestClient
 
+from searchengine.cli import web_main
 from searchengine.web import cli
 from searchengine.web.cli import allowed_hosts, main, page_url
 from tests.fake_es import BAD_LINES, GOOD_LINE, fake_client
@@ -267,3 +269,42 @@ def test_an_allowed_ipv6_address_reaches_the_app(served):
 def test_the_data_path_is_the_sample_by_default():
     args = cli.build_parser().parse_args([])
     assert Path(args.data).name == "sample.jsonl"
+
+
+# ---------- the command's entry point, which needs no web extra itself ----------
+
+
+def forget_the_web_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the next import of searchengine.web run it again, as in a new process."""
+    loaded = [name for name in sys.modules if name.split(".")[:2] == ["searchengine", "web"]]
+    for name in loaded:
+        monkeypatch.delitem(sys.modules, name)
+
+
+def test_the_command_starts_outside_the_web_package():
+    pyproject = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text("utf-8"))
+    assert pyproject["project"]["scripts"]["searchengine-web"] == "searchengine.cli:web_main"
+
+
+def test_the_command_serves_the_page_when_the_web_extra_is_there(served):
+    assert web_main(["--port", "9000"]) == 0
+    [call] = served.calls
+    assert call["port"] == 9000
+
+
+def test_without_the_web_extra_the_command_says_so_in_one_line(monkeypatch, capsys):
+    forget_the_web_package(monkeypatch)
+    monkeypatch.setitem(sys.modules, "fastapi", None)  # makes importing it fail
+    assert web_main(["--help"]) == 1  # even --help: the web package is imported first
+    assert capsys.readouterr().err == (
+        "searchengine-web: error: the search page needs the web extra: "
+        "pip install 'searchengine-from-scratch[web]'\n"
+    )
+
+
+def test_a_missing_module_of_our_own_is_not_blamed_on_the_web_extra(monkeypatch):
+    forget_the_web_package(monkeypatch)
+    monkeypatch.setitem(sys.modules, "searchengine.highlight", None)
+    with pytest.raises(ModuleNotFoundError) as missing:
+        web_main([])
+    assert missing.value.name == "searchengine.highlight"

@@ -257,6 +257,7 @@ jobs:
           /tmp/smoke/bin/pip install dist/*.whl
           cd /tmp && /tmp/smoke/bin/searchengine "inverted index" -k 1 | grep "Inverted index"
           /tmp/smoke/bin/searchengine-bench --trials 100 | grep "12 judged queries"
+          /tmp/smoke/bin/searchengine-web --help 2>&1 | grep "the search page needs the web extra"
       - name: Serve the search page from the wheel, with its static files
         run: |
           /tmp/smoke/bin/pip install "$(ls dist/*.whl)[web]"

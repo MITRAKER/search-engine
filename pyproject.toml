@@ -50,7 +50,7 @@ dev = [
 [project.scripts]
 searchengine = "searchengine.cli:main"
 searchengine-bench = "searchengine.benchmark:main"
-searchengine-web = "searchengine.web.cli:main"
+searchengine-web = "searchengine.cli:web_main"
 
 [project.urls]
 Homepage = "https://github.com/MITRAKER/search-engine"
