@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from searchengine.web import cli
 from searchengine.web.cli import allowed_hosts, main, page_url
-from tests.fake_es import fake_client
+from tests.fake_es import BAD_LINES, GOOD_LINE, fake_client
 
 
 class Served:
@@ -94,6 +94,21 @@ def test_reindex_checks_then_reloads_the_documents(served):
     [deleted] = fake.called("indices.delete")
     assert deleted["index"] == "searchengine"
     assert sum(len(call["operations"]) // 2 for call in fake.called("bulk")) == 25
+
+
+@pytest.mark.parametrize("bad", BAD_LINES)
+def test_reindex_refuses_what_elasticsearch_would_refuse_before_deleting_the_index(
+    served, capsys, tmp_path, bad
+):
+    client, fake = fake_client(existing=True)  # an index of the 25 sample documents
+    data = tmp_path / "data.jsonl"
+    data.write_text(f"{GOOD_LINE}\n{bad}\n", encoding="utf-8")
+    assert main(["--es", "--reindex", "--data", str(data)], es_client=client) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("searchengine-web: error: document 1: ")
+    assert error.count("\n") == 1  # one line, no traceback
+    assert fake.calls == []  # the index that was there is untouched: not deleted, not marked
+    assert served.calls == []
 
 
 def test_explains_an_unreachable_elasticsearch(served, capsys):
