@@ -188,6 +188,8 @@ def test_bad_arguments_are_refused(served, argv):
         ("0.0.0.0", [], ["localhost", "127.0.0.1"]),  # every interface
         ("::", ["search.example"], ["localhost", "127.0.0.1", "search.example"]),
         ("myhost", ["localhost"], ["localhost", "127.0.0.1", "myhost"]),
+        # An IPv6 address as a Host header holds it: in brackets, written as browsers write it.
+        ("::1", ["2001:DB8:0::5"], ["localhost", "127.0.0.1", "[::1]", "[2001:db8::5]"]),
     ],
 )
 def test_allowed_hosts(host, extra, expected):
@@ -201,11 +203,22 @@ def test_allowed_hosts(host, extra, expected):
         ("0.0.0.0", 8000, "http://localhost:8000"),  # every interface: this machine is one
         ("::", 9000, "http://localhost:9000"),
         ("::1", 8000, "http://[::1]:8000"),
+        ("2001:DB8:0::5", 8000, "http://[2001:db8::5]:8000"),
         ("myhost", 80, "http://myhost:80"),
     ],
 )
 def test_the_page_url_is_one_a_browser_can_open(host, port, url):
     assert page_url(host, port) == url
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "2001:db8::5"])
+def test_the_printed_url_is_served(served, capsys, host):
+    assert main(["--host", host]) == 0
+    url = capsys.readouterr().out.split(" on ", 1)[1].split()[0]
+    [call] = served.calls
+    browser = TestClient(call["app"], base_url=url)  # Host: [::1]:8000, as a browser sends it
+    assert browser.get("/").status_code == 200
+    assert browser.get("/api/health").status_code == 200
 
 
 def test_the_allowed_hosts_reach_the_app(served):
@@ -214,6 +227,13 @@ def test_the_allowed_hosts_reach_the_app(served):
     other = TestClient(call["app"], base_url="http://elsewhere.example")
     assert other.get("/api/health").status_code == 400
     named = TestClient(call["app"], base_url="http://search.example")
+    assert named.get("/api/health").status_code == 200
+
+
+def test_an_allowed_ipv6_address_reaches_the_app(served):
+    assert main(["--allowed-host", "2001:db8::7"]) == 0
+    [call] = served.calls
+    named = TestClient(call["app"], base_url="http://[2001:db8::7]:8000")
     assert named.get("/api/health").status_code == 200
 
 

@@ -65,6 +65,20 @@ def _every_interface(host: str) -> bool:
         return False
 
 
+def _as_in_a_url(host: str) -> str:
+    """``host`` as a URL and its Host header write it: an IPv6 address in brackets.
+
+    The server compares the Host header with its allowed names as text, so
+    an IPv6 address is also written the way browsers write it, in lower case
+    and shortest: 2001:DB8:0::5 becomes [2001:db8::5].
+    """
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:  # a host name
+        return host
+    return f"[{address.compressed}]" if address.version == 6 else host
+
+
 def allowed_hosts(host: str, extra: Sequence[str]) -> list[str]:
     """The host names requests may name: this machine's, the address served, and ``extra``.
 
@@ -74,16 +88,13 @@ def allowed_hosts(host: str, extra: Sequence[str]) -> list[str]:
     names = ["localhost", "127.0.0.1"]
     if not _every_interface(host):
         names.append(host)
-    return list(dict.fromkeys([*names, *extra]))
+    return list(dict.fromkeys(_as_in_a_url(name) for name in [*names, *extra]))
 
 
 def page_url(host: str, port: int) -> str:
-    """Where a browser on this machine finds the page."""
-    if _every_interface(host):
-        host = "localhost"
-    elif ":" in host:  # an IPv6 address goes in brackets
-        host = f"[{host}]"
-    return f"http://{host}:{port}"
+    """Where a browser on this machine finds the page: a URL the server answers."""
+    name = "localhost" if _every_interface(host) else _as_in_a_url(host)
+    return f"http://{name}:{port}"
 
 
 def _documents(args: argparse.Namespace) -> list[dict[str, Any]]:
