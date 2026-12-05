@@ -202,9 +202,9 @@ class StandIn(ScratchBackend):
 
 @pytest.fixture(scope="module")
 def stand_in() -> StandIn:
-    """The second engine, over the sample data."""
+    """The second engine, over the sample data and the hostile document."""
     index = InvertedIndex()
-    index.add_many(load_jsonl())
+    index.add_many([*load_jsonl(), HOSTILE])
     return StandIn(index)
 
 
@@ -715,11 +715,24 @@ def test_a_documents_markup_is_shown_as_text_and_never_runs(page):
     hit = hits(page).first
     expect(hit.locator(".hit-title")).to_have_text(re.compile(r"^<img src=x onerror="))
     expect(hit.locator(".category")).to_have_text("<i>tests</i>")
-    expect(page.locator(".facet", has_text="<i>tests</i>")).to_be_visible()
+    category = page.locator(".facet", has_text="<i>tests</i>")
+    expect(category).to_be_visible()
+    category.click()  # the status line repeats it
+    expect(page.locator("#status")).to_have_text(re.compile(r"^1 result in <i>tests</i> from "))
     hit.locator(".open-document").click()
     expect(page.locator("#document-text")).to_contain_text("<script>document.title")
-    # Wherever the page shows the document's text: results, categories, the dialog.
+    # Wherever the page shows the document's text: the results, the categories,
+    # the status line, which repeats the chosen one, and the dialog.
     expect(page.locator(":is(main, #document) :is(img, b, i, script)")).to_have_count(0)
+    expect(page).to_have_title("Search engine")
+
+
+def test_a_documents_markup_is_shown_as_text_in_the_comparison(open_page, two_engines):
+    page = open_page(two_engines)
+    page.goto("/?q=hostile&view=compare")
+    titles = page.locator("#compare-view .ranking .title")
+    expect(titles).to_have_text([HOSTILE["title"], HOSTILE["title"]])  # one for each engine
+    expect(page.locator("#compare-view :is(img, b, i, script)")).to_have_count(0)
     expect(page).to_have_title("Search engine")
 
 
