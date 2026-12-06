@@ -1,13 +1,16 @@
 import itertools
 import json
 import math
+import struct
+from collections import Counter
 from collections.abc import Callable
+from fractions import Fraction
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
-from searchengine import InvertedIndex, SearchOptions
+from searchengine import InvertedIndex, SearchOptions, analyze_tokens, bm25_idf
 from searchengine.index import (
     MAX_FIELDS,
     MAX_QUERY_LENGTH,
@@ -16,7 +19,14 @@ from searchengine.index import (
     check_field_names,
     split_phrase,
 )
-from searchengine.scoring import MAX_FIELD_WEIGHT, MIN_FIELD_WEIGHT
+from searchengine.scoring import (
+    MAX_FIELD_WEIGHT,
+    MAX_K1,
+    MIN_FIELD_WEIGHT,
+    float32,
+    lucene_weighted_length,
+    lucene_weighted_total,
+)
 from tests.helpers import make_index
 
 # ---------- indexing ----------
@@ -186,7 +196,224 @@ def test_long_documents_are_scored_with_lucene_lengths():
     }
     assert lucene["1"] == pytest.approx(expected(40))
     assert exact["1"] == pytest.approx(expected(41))
-    assert lucene["2"] == exact["2"] == pytest.approx(expected(2))
+    # A short length is stored exactly, so both give the short document the
+    # same score, up to the last bit: lucene_norms also rounds every step.
+    assert lucene["2"] == pytest.approx(expected(2))
+    assert exact["2"] == pytest.approx(expected(2))
+
+
+# ---------- 32-bit floats, step by step, as Lucene computes them ----------
+
+
+def lucene_reference(
+    docs: list[dict[str, str]], query: str, weights: dict[str, float], options: SearchOptions
+) -> dict[str, float]:
+    """The scores Elasticsearch's combined_fields gives a word query: Lucene's
+    BM25F worked out one value at a time, with float32() after every step.
+    A repeated word is one clause, boosted by its count (BooleanQuery merges
+    equal clauses). It shares no code with the index, only the public helpers."""
+    words = {
+        doc["id"]: {f: [t.term for t in analyze_tokens(doc[f])] for f in weights} for doc in docs
+    }
+    n = max(sum(1 for doc in words.values() if doc[field]) for field in weights)
+    totals = {field: sum(len(doc[field]) for doc in words.values()) for field in weights}
+    avgdl = float32(lucene_weighted_total(totals, weights) / n) if n else 0.0
+    terms = Counter(token.term for token in analyze_tokens(query))
+    parts: dict[str, list[float]] = {}
+    for term, count in terms.items():
+        df = max(sum(1 for doc in words.values() if term in doc[field]) for field in weights)
+        idf = float32(math.log(1 + (n - df + 0.5) / (df + 0.5))) if df else 0.0
+        weight = float32(float32(count * float32(1 + java_float(options.k1))) * idf)
+        for doc_id, doc in words.items():
+            freq = 0.0
+            for field in sorted(weights):
+                freq = float32(freq + float32(java_float(weights[field]) * doc[field].count(term)))
+            if freq:
+                length = lucene_weighted_length({f: len(doc[f]) for f in weights}, weights)
+                scaled = float32(freq * norm_inverse(length, avgdl, options))
+                share = float32(weight / float32(1 + scaled))
+                parts.setdefault(doc_id, []).append(float32(weight - share))
+    if options.mode == "and":
+        parts = {doc_id: found for doc_id, found in parts.items() if len(found) == len(terms)}
+    return {doc_id: float32(sum(found)) for doc_id, found in parts.items()}
+
+
+def java_float(value: float) -> float:
+    """What Java's Float.parseFloat reads from repr(value), the text that
+    Elasticsearch gets: the 32-bit float nearest to the text, the even one
+    on a tie. One of float32(value) and its two neighbours."""
+    text = Fraction(repr(float(value)))
+    bits = struct.unpack("<I", struct.pack("<f", value))[0]
+    near: list[float] = [
+        struct.unpack("<f", struct.pack("<I", b))[0] for b in (bits - 1, bits, bits + 1) if b >= 0
+    ]
+    return min(near, key=lambda c: (abs(Fraction(c) - text), struct.pack("<f", c)[0] % 2))
+
+
+def norm_inverse(length: int, avgdl: float, options: SearchOptions) -> float:
+    """1 / (k1 * (1 - b + b * length / avgdl)), each step in 32-bit floats."""
+    k1, b = java_float(options.k1), java_float(options.b)
+    norm = float32(k1 * float32(float32(1 - b) + float32(float32(b * float32(length)) / avgdl)))
+    return math.inf if norm == 0 else float32(1 / norm)  # Java: x / 0f is infinity
+
+
+LUCENE_FIELDS = ("title", "body", "tags")
+VOCABULARY = ["cat", "dog", "fish", "the"]  # "the" is a stopword: it leaves gaps
+texts = st.lists(st.sampled_from(VOCABULARY), max_size=8).map(" ".join)
+corpora = st.lists(st.fixed_dictionaries(dict.fromkeys(LUCENE_FIELDS, texts)), max_size=8)
+field_weights = st.dictionaries(st.sampled_from(LUCENE_FIELDS), st.floats(1, 20), min_size=1)
+
+
+def lucene_index(docs: list[dict[str, str]]) -> tuple[InvertedIndex, list[dict[str, str]]]:
+    """The documents numbered from 0, indexed with three fields."""
+    numbered = [{"id": str(number), **doc} for number, doc in enumerate(docs)]
+    index = InvertedIndex(fields=LUCENE_FIELDS)
+    index.add_many(numbered)
+    return index, numbered
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    corpora,
+    st.lists(st.sampled_from([*VOCABULARY, "bird"]), min_size=1, max_size=5).map(" ".join),
+    field_weights,
+    st.builds(
+        SearchOptions,
+        mode=st.sampled_from(["or", "and"]),
+        k1=st.sampled_from([0.0, 0.5, 1.2, 2.0, 1 + 2**-24]),
+        b=st.sampled_from([0.0, 0.75, 1.0, 0.5 + 2**-25]),
+    ),
+)
+@example(  # one word three times: 3 * (1 + k1) is rounded to 32 bits first
+    [{"title": "cat", "body": "", "tags": ""}],
+    "cat cat cat",
+    {"title": 1.0},
+    SearchOptions(k1=0.5, b=0.0),
+)
+@example(  # weights halfway between two 32-bit floats, read from their text
+    [{"title": "cat dog", "body": "cat cat fish", "tags": ""}, {"title": "", "body": "cat"}],
+    "cat",
+    {"title": 1 + 2**-24, "body": 1 + 3 * 2**-24},
+    SearchOptions(),
+)
+def test_scores_are_lucenes_32_bit_steps(docs, query, weights, options):
+    """Over one, two or three weighted fields, OR and AND, any k1 and b, and
+    words that the query repeats."""
+    index, numbered = lucene_index(docs)
+    hits = index.search(query, k=MAX_RESULTS, options=options, field_weights=weights)
+    expected = lucene_reference(numbered, query, weights, options)
+    assert {hit.doc_id: hit.score for hit in hits} == expected
+    assert [hit.doc_id for hit in hits] == sorted(expected, key=lambda d: (-expected[d], d))
+
+
+@settings(max_examples=100, deadline=None)
+@given(
+    corpora,
+    st.lists(st.sampled_from(VOCABULARY), min_size=1, max_size=3).map(" ".join),
+    st.booleans(),
+    field_weights,
+    st.sampled_from(
+        [
+            SearchOptions(),
+            SearchOptions(mode="and"),
+            SearchOptions(ranker="tfidf"),
+            SearchOptions(lucene_norms=False),
+        ]
+    ),
+)
+def test_explain_parts_add_up_to_the_search_score_exactly(docs, words, phrase, weights, options):
+    index, _ = lucene_index(docs)
+    query = f'"{words}"' if phrase else words
+    for hit in index.search(query, k=MAX_RESULTS, options=options, field_weights=weights):
+        parts = index.explain(query, hit.doc_id, options=options, field_weights=weights)
+        assert float32(sum(part.score for part in parts)) == hit.score
+
+
+def test_a_near_tie_is_ordered_as_in_elasticsearch():
+    """Both documents score 2.2 * idf * 10/13 in exact arithmetic: 3 / 3.9
+    for the first, 2.5 / 3.25 for the second. Rounded once from 64-bit
+    floats, they tied and "1" came first. Lucene's 32-bit steps give "2" the
+    next 32-bit float up, and Elasticsearch ranks it first: these are its
+    scores."""
+    index = make_index("b b b y", "", titles=("", "b"))
+    weights = {"title": 2.5, "body": 1.0}
+    hits = index.search("b", k=2, field_weights=weights)
+    assert [(hit.doc_id, hit.score) for hit in hits] == [
+        ("2", float32(0.48684663)),
+        ("1", float32(0.4868466)),
+    ]
+    assert [hit.doc_id for hit in index.search("b", k=1, field_weights=weights)] == ["2"]
+
+
+def test_k1_zero_scores_each_clause_its_idf():
+    """With k1 = 0, Lucene divides by a 32-bit zero, which gives infinity in
+    Java, and each clause scores its whole weight, (1 + 0) * idf."""
+    index = make_index("cat dog", "cat cat", "bird")
+    options = SearchOptions(k1=0.0)
+    hits = index.search("cat dog", options=options)
+    assert [hit.doc_id for hit in hits] == ["1", "2"]
+    for hit in hits:
+        parts = index.explain("cat dog", hit.doc_id, options=options)
+        assert all(part.score == part.idf > 0 for part in parts)
+        assert float32(sum(part.score for part in parts)) == hit.score
+
+
+def test_b_one_with_empty_fields_gives_finite_scores():
+    """With b = 1, Lucene's divisor is k1 * length / avgdl, which is 0 only
+    for a length of 0. Empty fields must not break it."""
+    index, numbered = lucene_index(
+        [
+            {"title": "", "body": "cat dog", "tags": ""},
+            {"title": "cat", "body": "", "tags": ""},
+            {"title": "", "body": "", "tags": ""},
+        ]
+    )
+    options = SearchOptions(b=1.0)
+    for weights in ({"title": 3.0, "body": 1.0}, {"tags": 1.0, "body": 1.5}):
+        hits = index.search("cat", options=options, field_weights=weights)
+        assert hits
+        assert all(math.isfinite(hit.score) and hit.score > 0 for hit in hits)
+        expected = lucene_reference(numbered, "cat", weights, options)
+        assert {hit.doc_id: hit.score for hit in hits} == expected
+
+
+def test_three_fields_are_scored_like_lucene():
+    """Lucene adds the three weighted counts in an order its heap sets; we add
+    them in field name order, which is what the reference does too."""
+    docs = [
+        {"title": "cat", "body": "cat dog the cat", "tags": "fish cat"},
+        {"title": "dog", "body": "cat", "tags": "cat cat cat"},
+        {"title": "cat cat", "body": "", "tags": "dog"},
+    ]
+    index, numbered = lucene_index(docs)
+    weights = {"title": 1.7, "body": 1.3, "tags": 2.3}
+    for query in ("cat", "cat dog", "fish dog"):
+        hits = index.search(query, field_weights=weights)
+        assert hits
+        assert {hit.doc_id: hit.score for hit in hits} == lucene_reference(
+            numbered, query, weights, SearchOptions()
+        )
+
+
+def test_the_average_length_is_a_32_bit_float_too():
+    """avgdl is 5 / 3 here. Lucene rounds it to a 32-bit float before it
+    divides by it; with the 64-bit value the first two scores would end one
+    32-bit float higher, at 0.15965709. These are Elasticsearch's scores."""
+    index = make_index("dog", "dog", "cat x dog")
+    assert [hit.score for hit in index.search("dog")] == [
+        float32(0.15965708),
+        float32(0.15965708),
+        float32(0.10060583),
+    ]
+
+
+def test_a_phrase_idf_is_the_sum_of_its_terms_32_bit_idfs():
+    """Rounded once, the sum would be 1.1143607 instead."""
+    index = make_index("cat dog", "dog", "dog")
+    [part] = index.explain('"cat dog"', "1", field_weights={"body": 1.0})
+    expected = float32(float32(bm25_idf(3, 1)) + float32(bm25_idf(3, 3)))
+    assert part.idf == expected == float32(1.1143606)
+    assert part.idf != float32(bm25_idf(3, 1) + bm25_idf(3, 3))
 
 
 # ---------- ranking on the sample dataset ----------
@@ -256,6 +483,17 @@ def test_bm25_parameters_are_checked_before_scoring(options):
     """Checked up front, even when nothing matches (k1 = inf would give NaN)."""
     with pytest.raises(ValueError, match="k1"):
         make_index("cat").search("dog", options=options)
+
+
+def test_a_k1_too_large_for_32_bit_scores_is_refused():
+    """With k1 = 3e38, (1 + k1) * idf overflows a 32-bit float, and the score
+    would be NaN. The largest k1 allowed gives 0, as in Elasticsearch: 1 plus
+    the tiny freq / k1 rounds to 1."""
+    index = make_index("cat", "dog", "bird", "fish", "cat dog")
+    with pytest.raises(ValueError, match="k1"):
+        index.search("bird", options=SearchOptions(k1=3e38))
+    hits = index.search("bird", options=SearchOptions(k1=MAX_K1))
+    assert [(hit.doc_id, hit.score) for hit in hits] == [("3", 0.0)]
 
 
 def test_options_must_be_search_options(sample_index):
@@ -405,15 +643,45 @@ def test_suggest_is_bounded_like_search(sample_index):
     assert sample_index.suggest(" ".join(["the"] * (MAX_QUERY_TERMS + 1))) is None
 
 
+def test_a_repeated_word_is_one_clause_boosted_by_its_count(sample_index):
+    """Lucene merges "indexed indexing index" (one stem, three times) into one
+    clause with boost 3, and Elasticsearch 9.5.5 gives document 1 this score.
+    Adding up three copies of the word's score gives the 32-bit float below."""
+    [hit] = sample_index.search("indexed indexing index", k=1)
+    assert (hit.doc_id, hit.score) == ("1", 7.264875411987305)
+    [part] = sample_index.explain("indexed indexing index", "1")
+    assert (part.terms, part.boost, part.score) == (("index",), 3, hit.score)
+    [single] = sample_index.explain("index", "1")
+    assert (single.boost, single.idf, single.tf) == (1, part.idf, part.tf)
+    assert float32(3 * single.score) == 7.264874458312988  # three copies: one step lower
+
+
+def test_a_repeated_word_counts_as_often_with_tfidf(sample_index):
+    options = SearchOptions(ranker="tfidf")
+    [part] = sample_index.explain("index index", "1", options=options)
+    [single] = sample_index.explain("index", "1", options=options)
+    assert (part.boost, part.score) == (2, 2 * single.score)
+
+
+def test_and_mode_needs_a_repeated_word_once(sample_index):
+    options = SearchOptions(mode="and")
+    once = sample_index.search("inverted index", options=options)
+    assert [hit.doc_id for hit in sample_index.search("inverted index index", options=options)] == [
+        hit.doc_id for hit in once
+    ]
+
+
 # ---------- explain ----------
 
 
-@pytest.mark.parametrize("ranker", ["bm25", "tfidf"])
-def test_explain_adds_up_to_the_score(sample_index, ranker):
-    options = SearchOptions(ranker=ranker)
+@pytest.mark.parametrize(
+    "options",
+    [SearchOptions(), SearchOptions(ranker="tfidf"), SearchOptions(lucene_norms=False)],
+)
+def test_explain_adds_up_to_the_score(sample_index, options):
     for hit in sample_index.search("bm25 ranking lucene", options=options):
         parts = sample_index.explain("bm25 ranking lucene", hit.doc_id, options=options)
-        assert sum(part.score for part in parts) == pytest.approx(hit.score)
+        assert float32(sum(part.score for part in parts)) == hit.score
 
 
 def test_explain_unknown_document_is_empty(sample_index):
@@ -425,7 +693,7 @@ def test_explain_follows_and_mode():
     options = SearchOptions(mode="and")
     [hit] = index.search("cat dog", options=options)
     parts = index.explain("cat dog", hit.doc_id, options=options)
-    assert sum(part.score for part in parts) == pytest.approx(hit.score)
+    assert float32(sum(part.score for part in parts)) == hit.score
     assert index.explain("cat dog", "2", options=options) == []  # search skips it too
 
 
@@ -575,3 +843,17 @@ def test_empty_documents_do_not_count_towards_statistics():
     with_empty = make_index("cat dog", "", "dog")
     without = make_index("cat dog", "dog")
     assert with_empty.search("cat")[0].score == pytest.approx(without.search("cat")[0].score)
+
+
+def test_scores_equal_in_exact_arithmetic_tie_like_lucenes_32_bit_scores():
+    # Both documents add up the same three 32-bit clause scores, in another
+    # order. Like Lucene, we add them in a 64-bit float, where these sums are
+    # exact, so they tie. (Summed from 64-bit parts they differed in the last
+    # bit, 0.88155478010263770 against 0.88155478010263750, and unrounded,
+    # "2" would come first.)
+    index = InvertedIndex(fields=("body",))
+    index.add({"id": "1", "body": "x x x y y y z z z z"})
+    index.add({"id": "2", "body": "x x x y y y y z z z"})
+    first, second = index.search("x y z", k=2)
+    assert (first.doc_id, second.doc_id) == ("1", "2")  # a tie, broken by id
+    assert first.score == second.score == float32(first.score)

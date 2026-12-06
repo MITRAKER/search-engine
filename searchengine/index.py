@@ -21,6 +21,8 @@ from __future__ import annotations
 import heapq
 import itertools
 import json
+from array import array
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,7 +44,13 @@ from .scoring import (
     MAX_FIELD_WEIGHT,
     MIN_FIELD_WEIGHT,
     _bm25_tf,
-    _lucene_weighted_length,
+    _float32,
+    _lucene_bm25,
+    _lucene_freqs,
+    _lucene_idf,
+    _lucene_norm_inverses,
+    _lucene_weight,
+    _lucene_weighted_lengths,
     bm25_idf,
     check_bm25_params,
     lucene_weighted_total,
@@ -94,31 +102,45 @@ class Clause:
     """One scoring unit: a single term, or a whole phrase.
 
     ``tfs`` maps each matching document to its field-weighted frequency, and
-    ``dfs`` holds the document frequency of each term.
+    ``dfs`` holds the document frequency of each term. When the scores
+    follow Lucene's steps (see ``SearchOptions``), each frequency is a 32-bit
+    float, summed the way Lucene sums it (``scoring._lucene_freqs``).
+    ``boost`` is how many times the query holds the term: like Lucene, we
+    score a repeated term once, boosted ("index index index" is index^3).
     """
 
     terms: tuple[str, ...]
     tfs: dict[str, float]
     dfs: tuple[int, ...]
+    boost: int = 1
 
 
 @dataclass(frozen=True, slots=True)
 class ClauseScore:
-    """How one clause contributed to a document's score (see ``explain``)."""
+    """How one clause contributed to a document's score (see ``explain``).
+
+    ``boost`` is how many times the query holds the clause's term: the score
+    counts it that many times (see ``Clause``).
+    """
 
     terms: tuple[str, ...]
     idf: float
     tf: float
     score: float
+    boost: int = 1
 
 
 @dataclass(frozen=True, slots=True)
 class SearchOptions:
     """Knobs for one search. The defaults match Elasticsearch's.
 
-    ``lucene_norms`` scores with document lengths rounded the way Lucene
-    stores them (see ``scoring.lucene_length``), so scores match
-    Elasticsearch's exactly. Turn it off to use the exact lengths.
+    With ranker "bm25" and ``lucene_norms`` (the defaults), a score is
+    computed the way Lucene computes it: with document lengths rounded the
+    way Lucene stores them (see ``scoring.lucene_length``), and in 32-bit
+    floats, rounded after every step. So it equals Elasticsearch's, bit for
+    bit. Turn ``lucene_norms`` off to use the exact lengths. Then, as with
+    TF-IDF, scores are computed in 64-bit floats and only rounded to 32 bits
+    at the end: they do not try to match Lucene's.
     """
 
     ranker: Ranker = "bm25"
@@ -208,7 +230,9 @@ def split_phrase(query: str) -> tuple[str, bool]:
     return text, False
 
 
-def _check_options(options: SearchOptions) -> None:
+def check_options(options: SearchOptions) -> None:
+    """Check a SearchOptions: a known ranker and mode, switches that are True or
+    False, and sane BM25 parameters."""
     if not isinstance(options, SearchOptions):
         raise TypeError("options must be a SearchOptions")
     if options.ranker not in ("bm25", "tfidf"):
@@ -218,6 +242,11 @@ def _check_options(options: SearchOptions) -> None:
     if not isinstance(options.fuzzy, bool) or not isinstance(options.lucene_norms, bool):
         raise TypeError("fuzzy and lucene_norms must be True or False")
     check_bm25_params(options.k1, options.b)
+
+
+def _follows_lucene(options: SearchOptions) -> bool:
+    """Whether scores are computed in Lucene's steps, in 32-bit floats."""
+    return options.ranker == "bm25" and options.lucene_norms
 
 
 def check_field_names(fields: Iterable[str]) -> tuple[str, ...]:
@@ -396,19 +425,23 @@ class InvertedIndex:
             total = sum(self._total_lengths[field] * weight for field, weight in weights.items())
         return n, (total / n if n else 0.0)
 
-    def _doc_length(self, doc_id: str, weights: Mapping[str, float], lucene_norms: bool) -> float:
-        """The document's weighted length, as Lucene stores it or exact."""
+    def _exact_length(self, doc_id: str, weights: Mapping[str, float]) -> float:
+        """The document's exact weighted length (Lucene's is in ``_norm_inverses``)."""
         lengths = self.field_lengths[doc_id]
-        if lucene_norms:
-            return float(_lucene_weighted_length(lengths, weights))
         return sum(lengths[field] * weight for field, weight in weights.items())
 
-    def _term_stats(self, term: str, weights: Mapping[str, float]) -> tuple[dict[str, float], int]:
+    def _term_stats(
+        self, term: str, weights: Mapping[str, float], lucene: bool
+    ) -> tuple[dict[str, float], int]:
         """Field-weighted term frequency per document, and the document frequency.
 
         Like Lucene's combined_fields, the document frequency is the largest
         per-field one, not the number of documents with the term in any field.
+        With ``lucene``, each frequency is a 32-bit float, summed as Lucene
+        sums it.
         """
+        if lucene:
+            return self._lucene_term_stats(term, weights)
         tfs: dict[str, float] = {}
         dfs = dict.fromkeys(weights, 0)
         for doc_id, fields in self.postings.get(term, {}).items():
@@ -421,6 +454,19 @@ class InvertedIndex:
             if tf > 0:
                 tfs[doc_id] = tf
         return tfs, max(dfs.values())
+
+    def _lucene_term_stats(
+        self, term: str, weights: Mapping[str, float]
+    ) -> tuple[dict[str, float], int]:
+        """``_term_stats`` with Lucene's 32-bit frequencies, for all documents at once."""
+        by_doc = self.postings.get(term, {})
+        fields = sorted(weights)
+        counts = [
+            [len(by_field.get(field, ())) for by_field in by_doc.values()] for field in fields
+        ]
+        df = max(len(column) - column.count(0) for column in counts)
+        freqs = _lucene_freqs(counts, [weights[field] for field in fields])
+        return {doc_id: freq for doc_id, freq in zip(by_doc, freqs, strict=True) if freq > 0}, df
 
     def _in_fields(self, term: str, fields: Iterable[str]) -> bool:
         """Whether the term occurs in at least one of these fields."""
@@ -476,25 +522,38 @@ class InvertedIndex:
 
     # ---------- matching ----------
 
-    def _clauses(self, parsed: ParsedQuery, weights: Mapping[str, float]) -> list[Clause]:
-        """Turn a query into scoring clauses: one per term, or one phrase."""
+    def _clauses(
+        self, parsed: ParsedQuery, weights: Mapping[str, float], lucene: bool
+    ) -> list[Clause]:
+        """Turn a query into scoring clauses: one per term, or one phrase.
+
+        With ``lucene``, frequencies are 32-bit floats, summed as Lucene sums them.
+        A term the query holds several times is one clause, boosted by its
+        count, as Lucene's BooleanQuery merges equal clauses. In 32-bit
+        floats, that is not quite the same as adding up the copies.
+        """
         if not parsed.phrase or len(parsed.tokens) < 2:
             clauses = []
-            for token in parsed.tokens:
-                term_tfs, df = self._term_stats(token.term, weights)
-                clauses.append(Clause((token.term,), term_tfs, (df,)))
+            for term, count in Counter(token.term for token in parsed.tokens).items():
+                term_tfs, df = self._term_stats(term, weights, lucene)
+                clauses.append(Clause((term,), term_tfs, (df,), count))
             return clauses
         first = parsed.tokens[0].position
         offsets = [(t.term, t.position - first) for t in parsed.tokens]
-        stats = [self._term_stats(term, weights) for term, _ in offsets]
-        candidates = set.intersection(*(set(term_tfs) for term_tfs, _ in stats))
-        tfs: dict[str, float] = {}
-        for doc_id in sorted(candidates):
-            tf = sum(self._phrase_count(doc_id, field, offsets) * w for field, w in weights.items())
-            if tf > 0:
-                tfs[doc_id] = tf
+        stats = [self._term_stats(term, weights, lucene) for term, _ in offsets]
+        candidates = sorted(set.intersection(*(set(term_tfs) for term_tfs, _ in stats)))
+        if lucene:
+            fields = sorted(weights)
+            counts = [[self._phrase_count(d, f, offsets) for d in candidates] for f in fields]
+            tfs = _lucene_freqs(counts, [weights[field] for field in fields])
+        else:
+            tfs = [
+                sum(self._phrase_count(doc_id, field, offsets) * w for field, w in weights.items())
+                for doc_id in candidates
+            ]
+        found = {doc_id: tf for doc_id, tf in zip(candidates, tfs, strict=True) if tf > 0}
         terms = tuple(term for term, _ in offsets)
-        return [Clause(terms, tfs, tuple(df for _, df in stats))]
+        return [Clause(terms, found, tuple(df for _, df in stats))]
 
     def _phrase_count(self, doc_id: str, field: str, offsets: list[tuple[str, int]]) -> int:
         """How many times the phrase occurs in one field of one document.
@@ -527,20 +586,71 @@ class InvertedIndex:
     def _score_docs(
         self, clauses: list[Clause], weights: Mapping[str, float], options: SearchOptions
     ) -> dict[str, float]:
-        n, avgdl = self._collection_stats(weights, options.lucene_norms)
-        if n == 0:
+        """Each matching document's clause scores, added up in a 64-bit float."""
+        stats = self._collection_stats(weights, options.lucene_norms)
+        if stats[0] == 0:
             return {}
         allowed = self._allowed(clauses, options.mode)
         scores: dict[str, float] = {}
+        inverses: dict[str, float] = {}  # Lucene's norm of each document, for every clause
         for clause in clauses:
-            if not clause.tfs:
-                continue
-            idf = self._clause_idf(clause, n, options.ranker)
-            for doc_id, tf in clause.tfs.items():
-                if allowed is None or doc_id in allowed:
-                    part = self._tf_part(doc_id, tf, weights, avgdl, options)
-                    scores[doc_id] = scores.get(doc_id, 0.0) + idf * part
+            docs = [doc_id for doc_id in clause.tfs if allowed is None or doc_id in allowed]
+            if docs:
+                _, parts = self._clause_scores(clause, docs, stats, weights, options, inverses)
+                for doc_id, part in zip(docs, parts, strict=True):
+                    scores[doc_id] = scores.get(doc_id, 0.0) + part
         return scores
+
+    def _clause_scores(
+        self,
+        clause: Clause,
+        docs: list[str],
+        stats: tuple[int, float],
+        weights: Mapping[str, float],
+        options: SearchOptions,
+        known: dict[str, float],
+    ) -> tuple[float, list[float]]:
+        """The clause's idf, and its score in each of ``docs``.
+
+        ``stats`` holds N and avgdl. Following Lucene, every step is a 32-bit
+        float (see ``scoring._lucene_bm25``); otherwise a 64-bit float.
+        ``known`` holds the norms of the query's documents worked out so far.
+        """
+        n, avgdl = stats
+        if _follows_lucene(options):
+            idf = _lucene_idf(n, clause.dfs)
+            inverses = self._norm_inverses(docs, weights, _float32(avgdl), options, known)
+            freqs = [clause.tfs[doc_id] for doc_id in docs]
+            weight = _lucene_weight(idf, options.k1, clause.boost)
+            return idf, _lucene_bm25(weight, freqs, inverses)
+        idf = self._clause_idf(clause, n, options.ranker)
+        weight = clause.boost * idf
+        tfs = [(doc_id, clause.tfs[doc_id]) for doc_id in docs]
+        return idf, [weight * self._tf_part(d, tf, weights, avgdl, options) for d, tf in tfs]
+
+    def _norm_inverses(
+        self,
+        docs: list[str],
+        weights: Mapping[str, float],
+        avgdl: float,
+        options: SearchOptions,
+        known: dict[str, float],
+    ) -> list[float]:
+        """Lucene's norm inverse (``scoring._lucene_norm_inverses``) of each document.
+
+        A document matched by several clauses needs it once: ``known``
+        keeps each one for the rest of the query. The missing ones are
+        computed together, a 32-bit step at a time for all of them.
+        """
+        missing = [doc_id for doc_id in docs if doc_id not in known]
+        if missing:
+            fields = sorted(weights)
+            lengths = [self.field_lengths[doc_id] for doc_id in missing]
+            columns = [[of_doc[field] for of_doc in lengths] for field in fields]
+            stored = _lucene_weighted_lengths(columns, [weights[field] for field in fields])
+            computed = _lucene_norm_inverses(stored, avgdl, options.k1, options.b)
+            known.update(zip(missing, computed, strict=True))
+        return [known[doc_id] for doc_id in docs]
 
     def _tf_part(
         self,
@@ -550,20 +660,20 @@ class InvertedIndex:
         avgdl: float,
         options: SearchOptions,
     ) -> float:
+        """The tf part of TF-IDF, or of BM25 with exact lengths, in 64-bit floats."""
         if options.ranker == "tfidf":
             return tfidf_tf(tf)
-        dl = self._doc_length(doc_id, weights, options.lucene_norms)
-        return _bm25_tf(tf, dl, avgdl, options.k1, options.b)
+        return _bm25_tf(tf, self._exact_length(doc_id, weights), avgdl, options.k1, options.b)
 
     def _prepare(
         self, query: str, options: SearchOptions | None, field_weights: Mapping[str, float] | None
     ) -> tuple[list[Clause], dict[str, float], SearchOptions]:
         """Check the arguments and match the query: what search and explain share."""
         options = SearchOptions() if options is None else options
-        _check_options(options)
+        check_options(options)
         weights = resolve_field_weights(self.fields, field_weights)
         parsed = self.parse(query, fuzzy=options.fuzzy, fields=weights)
-        return self._clauses(parsed, weights), weights, options
+        return self._clauses(parsed, weights, _follows_lucene(options)), weights, options
 
     # ---------- public search API ----------
 
@@ -577,7 +687,11 @@ class InvertedIndex:
     ) -> list[Hit]:
         """Return the k best documents for ``query``, best first.
 
-        Ties are broken by document id, so results are always reproducible.
+        Scores are 32-bit floats, as in Lucene. With BM25 and ``lucene_norms``
+        (the defaults), each one is computed in Lucene's steps, so it equals
+        Elasticsearch's score bit for bit, and the two engines see the same
+        ties (see ``SearchOptions``). Ties are broken by document id, so
+        results are always reproducible.
         """
         if isinstance(k, bool) or not isinstance(k, int):
             raise TypeError("k must be an int")
@@ -585,7 +699,15 @@ class InvertedIndex:
             raise ValueError(f"k must be between 1 and {MAX_RESULTS}")
         clauses, weights, options = self._prepare(query, options, field_weights)
         scores = self._score_docs(clauses, weights, options)
-        best = heapq.nsmallest(k, scores.items(), key=lambda item: (-item[1], item[0]))
+        # Like Lucene's boolean queries, we add a document's clause scores in a
+        # 64-bit float and round the sum to a 32-bit float (array("f") rounds
+        # them all at once). Following Lucene, each clause score is already
+        # Lucene's 32-bit one, so the sums are Lucene's too: documents that
+        # Elasticsearch gives equal scores tie here as well, and both engines
+        # sort them by id. Scores from 64-bit clause scores (TF-IDF, or
+        # lucene_norms=False) are only rounded here.
+        rounded = zip(scores, array("f", scores.values()).tolist(), strict=True)
+        best = heapq.nsmallest(k, rounded, key=lambda item: (-item[1], item[0]))
         return [Hit(doc_id, score, self.docs[doc_id].get("title", "")) for doc_id, score in best]
 
     def explain(
@@ -598,23 +720,27 @@ class InvertedIndex:
     ) -> list[ClauseScore]:
         """Break one document's score down by query clause. Great for learning.
 
-        The parts add up to the document's score in ``search``, whether or
-        not the document makes the top k. A document that does not match the
-        query (in AND mode: not every word of it) gets an empty list.
+        Each part holds the clause's idf, its field-weighted frequency (tf)
+        and its score. Added up in a 64-bit float and rounded to a 32-bit
+        float, the parts give exactly the document's score in ``search``,
+        whether or not the document makes the top k. With BM25 and
+        ``lucene_norms`` (the defaults), the idf, tf and score are the 32-bit
+        floats Lucene computes. A document that does not match the query (in
+        AND mode: not every word of it) gets an empty list.
         """
         doc_id = normalize_doc_id(doc_id)
         clauses, weights, options = self._prepare(query, options, field_weights)
-        n, avgdl = self._collection_stats(weights, options.lucene_norms)
+        stats = self._collection_stats(weights, options.lucene_norms)
         allowed = self._allowed(clauses, options.mode)
-        if n == 0 or (allowed is not None and doc_id not in allowed):
+        if stats[0] == 0 or (allowed is not None and doc_id not in allowed):
             return []
         breakdown: list[ClauseScore] = []
+        known: dict[str, float] = {}
         for clause in clauses:
             tf = clause.tfs.get(doc_id, 0.0)
             if tf > 0:
-                idf = self._clause_idf(clause, n, options.ranker)
-                part = self._tf_part(doc_id, tf, weights, avgdl, options)
-                breakdown.append(ClauseScore(clause.terms, idf, tf, idf * part))
+                idf, scores = self._clause_scores(clause, [doc_id], stats, weights, options, known)
+                breakdown.append(ClauseScore(clause.terms, idf, tf, scores[0], clause.boost))
         return breakdown
 
     # ---------- persistence ----------

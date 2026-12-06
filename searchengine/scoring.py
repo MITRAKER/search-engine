@@ -15,12 +15,21 @@ from __future__ import annotations
 
 import math
 import struct
-from collections.abc import Mapping
+from array import array
+from collections.abc import Iterable, Mapping, Sequence
+from fractions import Fraction
 from typing import Final
 
 # Elasticsearch's defaults for BM25.
 DEFAULT_K1: Final = 1.2
 DEFAULT_B: Final = 0.75
+
+# The largest k1 we accept. Lucene computes scores in 32-bit floats, which
+# end at about 3.4e38, and a clause can score up to (1 + k1) * idf: a larger
+# k1 could overflow that into infinity and the score into NaN (Elasticsearch
+# then leaves the document out of its hits). At k1 = 1e30 every 32-bit score
+# already rounds to 0, so no useful k1 is refused.
+MAX_K1: Final = 1e30
 
 # Field weights must be at least 1, as in Elasticsearch's combined_fields: a
 # weight multiplies how often a word counts, and a word counts at least once.
@@ -56,9 +65,9 @@ def bm25_idf(n: float, df: float) -> float:
 
 
 def check_bm25_params(k1: float, b: float) -> None:
-    """k1 must be a finite number >= 0, and b between 0 and 1."""
-    if not (math.isfinite(k1) and k1 >= 0 and 0 <= b <= 1):
-        raise ValueError(f"need a finite k1 >= 0 and 0 <= b <= 1, got k1={k1}, b={b}")
+    """k1 must be a number from 0 to ``MAX_K1``, and b one from 0 to 1."""
+    if not (0 <= k1 <= MAX_K1 and 0 <= b <= 1):
+        raise ValueError(f"need 0 <= k1 <= {MAX_K1:g} and 0 <= b <= 1, got k1={k1}, b={b}")
 
 
 def bm25_tf(
@@ -98,11 +107,16 @@ def _lucene_weighted_length(lengths: Mapping[str, int], weights: Mapping[str, fl
     """``lucene_weighted_length`` without its checks."""
     total = 0.0
     for field in sorted(weights):
-        weighted = _float32(_float32(weights[field]) * lucene_length(lengths[field]))
+        weighted = _float32(_from_text32(weights[field]) * _lucene_length(lengths[field]))
         total = _float32(total + weighted)
-    # Lucene rounds with Java's Math.round, whose int result stops at 2**31 - 1.
+    return _lucene_round(total)
+
+
+def _lucene_round(total: float) -> int:
+    """A weighted length rounded the way Lucene stores it: with Java's
+    Math.round, whose int result stops at 2**31 - 1, then in one byte."""
     rounded = JAVA_INT_MAX if total >= JAVA_INT_MAX else math.floor(total + 0.5)
-    return lucene_length(rounded)
+    return _lucene_length(rounded)
 
 
 def tfidf_idf(n: float, df: float) -> float:
@@ -138,6 +152,11 @@ def lucene_length(length: int) -> int:
     """
     if not _is_length(length):
         raise ValueError(f"length must be an int >= 0, got {length!r}")
+    return _lucene_length(length)
+
+
+def _lucene_length(length: int) -> int:
+    """``lucene_length`` without its check."""
     if length < _EXACT_NORMS:
         return length
     rest = length - _EXACT_NORMS
@@ -164,6 +183,136 @@ def _float32(value: float) -> float:
     return result
 
 
+# ---------- BM25 in 32-bit floats, step by step, as Lucene computes it ----------
+#
+# Lucene keeps scores in 32-bit floats and rounds after every +, -, * and /.
+# The functions below do the same, so their scores are Elasticsearch's, bit
+# for bit. One such step on 32-bit floats, done in a 64-bit Python float and
+# then rounded to 32 bits, gives exactly Java's 32-bit result: a 64-bit float
+# has more than twice as many digits, so rounding twice never differs from
+# rounding once. array("f") rounds a whole list at once, which is much
+# faster than calling ``_float32`` for every value.
+
+
+def _float32_all(values: Iterable[float]) -> list[float]:
+    """Round every value to the nearest 32-bit float, as ``float32`` does."""
+    return array("f", values).tolist()
+
+
+def _from_text32(value: float) -> float:
+    """The 32-bit float that Java's ``Float.parseFloat`` reads from ``repr(value)``.
+
+    Elasticsearch gets k1, b and the field weights as decimal text (the
+    shortest one that reads back as the 64-bit float), and rounds that text
+    to 32 bits in one step. ``_float32`` rounds the 64-bit float instead.
+    Both agree unless the 64-bit float lies exactly halfway between two
+    32-bit floats: the text is then a little above or below halfway, or
+    exactly on it, and decides. For values >= 0, such as k1, b and weights.
+    """
+    value = float(value)
+    single = _float32(value)
+    if single == value:
+        return single
+    bits = struct.unpack("<I", struct.pack("<f", single))[0]
+    neighbour = bits + 1 if value > single else bits - 1
+    other: float = struct.unpack("<f", struct.pack("<I", neighbour))[0]
+    if 2 * value != single + other:  # exact in 64 bits: not halfway
+        return single
+    text, halfway = Fraction(repr(value)), Fraction(value)
+    if text == halfway:
+        return single  # halfway in the text too: ties to even, as Java does
+    return max(single, other) if text > halfway else min(single, other)
+
+
+def _lucene_idf(n: int, dfs: Sequence[int]) -> float:
+    """A term's idf, or a phrase's, as Lucene computes it.
+
+    Each term's idf is computed in 64 bits and rounded to 32. A phrase's idf
+    is the sum of its terms' 32-bit idfs, added in 64 bits and rounded again.
+    """
+    return _float32(sum(_float32(bm25_idf(n, df)) for df in dfs))
+
+
+def _lucene_weight(idf: float, k1: float, boost: int = 1) -> float:
+    """The most a clause can score: boost * (1 + k1) * idf, in 32-bit floats.
+
+    Elasticsearch's BM25 (its LegacyBM25Similarity) multiplies the clause's
+    boost by 1 + k1, and Lucene multiplies the idf by the product: its
+    ``_explain`` shows "boost 2.2". The boost is 1 unless the query repeats a
+    term: Lucene merges "index index index" into one clause with boost 3,
+    and shows "boost 6.6000004", the 32-bit float of 3 * 2.2.
+    """
+    return _float32(_float32(boost * _float32(1 + _from_text32(k1))) * idf)
+
+
+def _lucene_weighted_lengths(
+    columns: Sequence[Sequence[int]], weights: Sequence[float]
+) -> list[int]:
+    """``_lucene_weighted_length`` for many documents at once.
+
+    ``columns`` holds one list per searched field, in field name order: that
+    field's length in each document. ``weights`` holds the fields' weights,
+    in the same order.
+    """
+    totals = [0.0] * len(columns[0])
+    for column, weight in zip(columns, weights, strict=True):
+        weight32 = _from_text32(weight)
+        weighted = array("f", [weight32 * _lucene_length(length) for length in column])
+        totals = _float32_all([total + part for total, part in zip(totals, weighted, strict=True)])
+    return [_lucene_round(total) for total in totals]
+
+
+def _lucene_norm_inverses(lengths: Sequence[int], avgdl: float, k1: float, b: float) -> list[float]:
+    """1 / (k1 * (1 - b + b * length / avgdl)) for each length, each step in
+    32-bit floats.
+
+    ``lengths`` are document lengths as Lucene stores them (one byte), and
+    ``avgdl`` the average length, already a 32-bit float. When the divisor
+    is 0 (k1 = 0, or b = 1 and a length of 0), Java's division gives
+    infinity, and the clause then scores its whole weight.
+    """
+    k1, b = _from_text32(k1), _from_text32(b)
+    keep = _float32(1 - b)
+    scaled = array("f", [b * length for length in array("f", lengths)])
+    shares = array("f", [value / avgdl for value in scaled])
+    sums = array("f", [keep + share for share in shares])
+    divisors = array("f", [k1 * value for value in sums])
+    return _float32_all([1 / divisor if divisor else math.inf for divisor in divisors])
+
+
+def _lucene_freqs(counts: Sequence[Sequence[int]], weights: Sequence[float]) -> list[float]:
+    """How often a term (or phrase) counts in each document, as Lucene's
+    ``CombinedFieldQuery`` computes it.
+
+    ``counts`` holds one list per searched field, in field name order: how
+    many times the term occurs in that field of each document. ``weights``
+    holds the fields' weights, in the same order. Each count times its
+    field's weight is rounded to a 32-bit float, and these are added up in
+    32-bit floats. (With three fields or more, Lucene adds them in an order
+    set by its own heap, which can rarely change the last bit.)
+    """
+    freqs = [0.0] * len(counts[0])
+    for column, weight in zip(counts, weights, strict=True):
+        weight32 = _from_text32(weight)
+        weighted = array("f", [weight32 * count for count in column])
+        freqs = _float32_all([freq + part for freq, part in zip(freqs, weighted, strict=True)])
+    return freqs
+
+
+def _lucene_bm25(weight: float, freqs: Sequence[float], inverses: Sequence[float]) -> list[float]:
+    """One clause's score in each document: Lucene's BM25 in 32-bit floats.
+
+    weight - weight / (1 + freq * normInverse), which is BM25's
+    weight * freq / (freq + k1 * (1 - b + b * dl / avgdl)), rounded after
+    every step. ``freqs`` and ``inverses`` (from ``_lucene_norm_inverses``)
+    hold one value per document.
+    """
+    scaled = array("f", [freq * inverse for freq, inverse in zip(freqs, inverses, strict=True)])
+    divisors = array("f", [1 + value for value in scaled])
+    shares = array("f", [weight / divisor for divisor in divisors])
+    return _float32_all([weight - share for share in shares])
+
+
 def _check_weights(lengths: Mapping[str, int], weights: Mapping[str, float]) -> None:
     """Every weighted field needs a length, and a weight in the allowed range."""
     if not isinstance(lengths, Mapping) or not isinstance(weights, Mapping) or not weights:
@@ -188,6 +337,8 @@ def lucene_weighted_length(lengths: Mapping[str, int], weights: Mapping[str, flo
     ``lucene_length``.
     """
     _check_weights(lengths, weights)
+    if not all(_is_length(lengths[field]) for field in weights):
+        raise ValueError("lengths must be ints >= 0")
     return _lucene_weighted_length(lengths, weights)
 
 
@@ -203,5 +354,5 @@ def lucene_weighted_total(totals: Mapping[str, int], weights: Mapping[str, float
         raise ValueError("total lengths must be ints >= 0")
     total = 0
     for field in sorted(weights):
-        total = math.floor(total + _float32(weights[field]) * totals[field])
+        total = math.floor(total + _from_text32(weights[field]) * totals[field])
     return total

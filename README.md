@@ -14,14 +14,14 @@ A search engine built twice: once from first principles in pure Python
 Elasticsearch. Then the two are benchmarked against each other on a real
 information-retrieval dataset.
 
-**Highlight:** the from-scratch engine reproduces Elasticsearch 9.5's BM25
-scores, typically to 7 significant digits: word queries over several weighted
-fields (BM25F, Elasticsearch's `combined_fields`) and phrases on one field.
-It even stores document lengths in one byte, the way Lucene does. A
-golden-file test checks this on every run. Its tokenizer gives
-Elasticsearch's terms down to Unicode casing, combining marks and letters
-beyond U+FFFF, and its Porter stemmer matches Elasticsearch's on all 36,007
-words tested.
+**Highlight:** the from-scratch engine reproduces Elasticsearch's BM25
+scores bit for bit: word queries over several weighted fields (BM25F,
+Elasticsearch's `combined_fields`) and phrases on one field. Like Lucene, it
+stores document lengths in one byte and computes in 32-bit floats, step by
+step, so even near ties sort the same way. A golden-file test checks this on
+every run. Its tokenizer gives Elasticsearch's terms down to Unicode casing,
+combining marks and letters beyond U+FFFF, and its Porter stemmer matches
+Elasticsearch's on all 36,007 words tested.
 
 > 📘 **Learning as you go?** [LEARNING.md](LEARNING.md) explains every step:
 > what was built, why, the concepts and math behind it, interview questions
@@ -29,17 +29,19 @@ words tested.
 
 ## Features
 
-| | From scratch (`searchengine`) | Elasticsearch 9.5.5 |
+| | From scratch (`searchengine`) | Elasticsearch (`searchengine.es_engine`) |
 |---|---|---|
-| Text analysis | Unicode tokenizer, Lucene stopwords, Porter stemmer | same pipeline as a custom analyzer |
-| Index | positional inverted index, per field | Lucene segments |
-| Ranking | BM25F with query-time field weights, TF-IDF | Weighted `combined_fields` BM25F |
-| Queries | OR, AND, exact phrases (with stopword gaps) | Cross-field OR/AND and phrase queries |
-| Typos | Levenshtein distance, `AUTO` fuzziness, "did you mean" | `fuzziness: AUTO` |
-| Insight | `explain()` breaks every score down | Lucene score explanations |
-| Autocomplete and facets | | Title autocomplete, category counts and exact filters |
+| Text analysis | Unicode tokenizer, Lucene stopwords, Porter stemmer | the same steps, as a custom analyzer |
+| Index | positional inverted index, per field | Lucene segments in one shard, an explicit mapping |
+| Ranking | BM25F with query-time field weights, TF-IDF | the same BM25F, through `combined_fields` |
+| Queries | OR, AND, exact phrases (with stopword gaps) | `combined_fields` with OR or AND, `multi_match` phrases |
+| Typos | Levenshtein distance, `AUTO` fuzziness, "did you mean" | `fuzziness: AUTO`, a term suggester for "did you mean" |
+| Product features | | facets, highlighted snippets, autocomplete |
+| Insight | `explain()` breaks every score down | the `_explain` API |
 
 ## Quick start
+
+### From scratch
 
 ```bash
 pip install -e .                                   # no runtime dependencies
@@ -58,11 +60,34 @@ index.add({"id": "1", "title": "Inverted index", "body": "Maps every term to its
 hits = index.search("inverted", options=SearchOptions(fuzzy=True))
 ```
 
-### Elasticsearch demo
+### On Elasticsearch
+
+```bash
+pip install -e ".[es]"                             # adds the Elasticsearch client
+docker compose up -d --wait                        # Elasticsearch 9.5.5 on localhost:9200
+searchengine --engine es "inverted index"          # the first run creates and fills the index
+searchengine --engine es --category ranking "search"   # only one category, with facet counts
+searchengine --engine es --explain "bm25 ranking"  # Elasticsearch's own score breakdown
+```
+
+```python
+from searchengine.datasets import load_jsonl
+from searchengine.es_engine import ElasticsearchEngine
+
+engine = ElasticsearchEngine()  # $ES_URL, default http://localhost:9200
+if engine.create_index():  # False when it reuses the index that is there
+    engine.index_documents(load_jsonl())  # the sample data
+result = engine.search("inverted index", category="indexing")
+print(result.total, result.facets)  # matches, and counts per category
+print(engine.suggest("elastisearch rankng"))  # elasticsearch ranking
+print(engine.autocomplete("inverted ind"))  # ['Inverted index']
+```
+
+### Demo
 
 [Watch the 26-second screen recording](docs/search-engine-demo.mp4) to see the
 same query on both engines, title autocomplete, category filtering, and the
-SciFact benchmark results.
+SciFact benchmark results. These are its commands:
 
 ```bash
 docker compose up -d --wait
@@ -71,9 +96,10 @@ searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"
 searchengine --es-url http://127.0.0.1:9200 --category indexing "index"
 ```
 
-The CLI indexes the selected JSON Lines file in a temporary index for each run.
-For repeated requests, use `ElasticsearchIndex` from `searchengine.elasticsearch`
-and add the corpus once. The bundled Compose service is for loopback development.
+`--es-url` picks the Elasticsearch to use, like `--engine es` with `$ES_URL`.
+The first run creates the `searchengine` index and fills it from `--data`;
+later runs reuse it, and `--reindex` rebuilds it. The bundled Compose service
+is for development on your own machine: it listens on localhost only.
 
 Both engines reached **0.6860 nDCG@10** and **0.8164 Recall@10** across 300
 judged SciFact queries. Median latency on the benchmark machine was **42.88 ms**
@@ -102,7 +128,13 @@ Every pull request must pass:
 - **Tests**: pytest and Hypothesis property tests on Python 3.11 to 3.14,
   golden-file tests against Elasticsearch's own output, coverage at least 95%
   (currently 100%), zero warnings allowed
-- **Security**: CodeQL, `pip-audit`, Dependabot, dependency review, Actions pinned by SHA
+- **Integration tests**: both engines side by side on a real Elasticsearch,
+  run in CI as a service container (the same image as `docker compose`,
+  pinned by digest). Word queries must find the same documents with the same
+  scores at any field weights; the few differences by design are
+  [listed in LEARNING.md](LEARNING.md#44-where-the-two-engines-differ-on-purpose).
+- **Security**: CodeQL, `pip-audit`, Dependabot (Python packages, Actions and
+  the Elasticsearch image), dependency review, Actions pinned by SHA
 - **Packaging**: the wheel is built, installed in a clean environment and run
 
 CI also runs every day. Releases are cut by pushing a tag; see
@@ -117,13 +149,16 @@ searchengine/
   index.py       inverted index, BM25F and TF-IDF search, phrases, explain
   scoring.py     the ranking formulas
   spelling.py    edit distance and typo correction
-  elasticsearch.py  Elasticsearch index, search, autocomplete, and facets
   datasets.py    JSON Lines and SciFact loaders
-  cli.py         command line
+  es_dsl.py      Elasticsearch settings and queries, built as plain data
+  es_engine.py   the same engine on Elasticsearch
+  cli.py         command line, for both engines
   data/          25-document sample dataset
 scripts/         SciFact benchmark, JPL rule checker, golden-file recorder, release notes
-tests/           unit, property-based and golden-file tests (Elasticsearch as the oracle)
+tests/           unit, property-based, golden-file and integration tests
+                 (Elasticsearch as the oracle)
 docs/            coding standard
+docker-compose.yml   Elasticsearch for development, pinned by digest
 ```
 
 ## Contributing
