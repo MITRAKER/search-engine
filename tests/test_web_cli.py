@@ -314,15 +314,51 @@ def test_the_command_starts_outside_the_web_package():
     assert pyproject["project"]["scripts"]["searchengine-web"] == "searchengine.web_entry:main"
 
 
+def web_imports(source: str) -> list[str]:
+    """What a module of the searchengine package imports from the web package.
+
+    Every form counts, inside a function too: ``import searchengine.web.cli``,
+    ``from .web.cli import main``, ``from . import web``. Each name is made
+    absolute, so ``from .web_entry import main`` is not taken for the web
+    package.
+    """
+    names: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level <= 1, "a module of the package imports nothing above it"
+            package = "searchengine" if node.level else ""
+            module = ".".join(part for part in (package, node.module) if part)
+            names += [module, *(f"{module}.{alias.name}" for alias in node.names)]
+    return [name for name in names if (name + ".").startswith("searchengine.web.")]
+
+
+@pytest.mark.parametrize(
+    ("statement", "imports_the_web_package"),
+    [
+        ("import searchengine.web.cli", True),
+        ("import searchengine.web as web", True),
+        ("from searchengine import web", True),
+        ("from searchengine.web import cli", True),
+        ("from . import web", True),
+        ("from .web.cli import main", True),
+        ("def serve():\n    from .web.cli import main", True),
+        ("from .web_entry import main", False),
+        ("from . import web_entry", False),
+        ("import searchengine.cli", False),
+    ],
+)
+def test_the_cycle_check_sees_every_way_to_import_the_web_package(
+    statement, imports_the_web_package
+):
+    assert bool(web_imports(statement)) is imports_the_web_package
+
+
 def test_searchengine_cli_does_not_import_the_web_package():
     # The web package imports searchengine.cli, so an import back would make a cycle.
     source = (Path(__file__).parent.parent / "searchengine" / "cli.py").read_text("utf-8")
-    imported = [
-        "." * node.level + (node.module or "")
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.ImportFrom)
-    ]
-    assert not [name for name in imported if name.startswith((".web", "searchengine.web"))]
+    assert web_imports(source) == []
 
 
 def test_the_command_serves_the_page_when_the_web_extra_is_there(served):
