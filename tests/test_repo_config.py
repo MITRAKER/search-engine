@@ -38,11 +38,15 @@ def version_mentions() -> list[tuple[str, str]]:
     ]
 
 
-@pytest.mark.parametrize("workflow", ["ci.yml", "release.yml"])
-def test_ci_tests_against_the_same_elasticsearch_as_local_development(workflow):
+@pytest.mark.parametrize(
+    ("workflow", "services"),
+    [("ci.yml", 2), ("release.yml", 1)],  # ci.yml: the integration tests and the benchmark
+)
+def test_ci_tests_against_the_same_elasticsearch_as_local_development(workflow, services):
     """Dependabot updates docker-compose.yml, not the workflows: keep them in step."""
     text = (ROOT / ".github" / "workflows" / workflow).read_text("utf-8")
-    assert f"image: {compose_image()}" in text
+    images = re.findall(r"^\s+image: (\S+)$", text, re.M)
+    assert images == [compose_image()] * services
 
 
 def test_the_release_runs_the_integration_tests_too():
@@ -51,9 +55,45 @@ def test_the_release_runs_the_integration_tests_too():
     assert 'REQUIRE_ES: "1"' in release
 
 
+def test_ci_fetches_every_file_of_the_page_from_the_wheel():
+    """Hatchling leaves out what .gitignore names: a lost file must fail CI, not 404 later."""
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8")
+    step = ci.split("- name: Serve the search page from the wheel", 1)[1].split("- name:", 1)[0]
+    fetched = re.findall(r"curl -fsS http://127\.0\.0\.1:8765/(\S*)", step)
+    static = {path.name for path in (ROOT / "searchengine" / "web" / "static").iterdir()}
+    wanted = {"" if name == "index.html" else f"static/{name}" for name in static}  # "/": the page
+    assert wanted <= set(fetched)
+
+
+@pytest.mark.parametrize("workflow", ["ci.yml", "release.yml"])
+def test_the_browser_tests_cannot_be_skipped_in_ci_or_the_release(workflow):
+    text = (ROOT / ".github" / "workflows" / workflow).read_text("utf-8")
+    assert 'REQUIRE_BROWSER: "1"' in text
+    assert "python -m playwright install --with-deps --only-shell chromium" in text
+
+
+def test_both_stages_of_the_image_start_from_the_same_pinned_python():
+    """The wheel is built and installed on the same Python, pinned by digest."""
+    dockerfile = (ROOT / "Dockerfile").read_text("utf-8")
+    images = re.findall(r"^FROM (\S+)", dockerfile, re.M)
+    assert len(images) == 2
+    assert len(set(images)) == 1
+    assert re.fullmatch(r"python:3\.\d+-slim@sha256:[0-9a-f]{64}", images[0])
+
+
+def test_the_image_runs_without_root_rights():
+    dockerfile = (ROOT / "Dockerfile").read_text("utf-8")
+    assert re.search(r"^USER app$", dockerfile, re.M)
+
+
 def test_the_golden_file_was_recorded_with_that_elasticsearch():
     golden = json.loads((ROOT / "tests" / "data" / "es_parity.json").read_text("utf-8"))
     assert golden["elasticsearch"] == compose_version()
+
+
+def test_the_recorded_benchmark_was_run_on_that_elasticsearch():
+    report = json.loads((ROOT / "benchmarks" / "scifact.json").read_text("utf-8"))
+    assert report["environment"]["elasticsearch"] == compose_version()
 
 
 def test_every_mention_of_the_version_is_the_one_in_docker_compose():

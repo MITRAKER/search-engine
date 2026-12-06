@@ -21,7 +21,7 @@ from searchengine.es_dsl import flat_settings, index_fingerprint, index_mappings
 # document, then one that Elasticsearch 9.5.5 refuses (a metadata field, a
 # keyword over Lucene's 32,766-byte limit, an empty name, an empty path
 # segment, a path that collides with a mapped field), or one with a lone
-# surrogate, which our own JSON encoding refuses.
+# surrogate, which our own document check (normalize_document) refuses.
 GOOD_LINE: Final = '{"id": "g1", "title": "fine title", "body": "fine body"}'
 BAD_LINES: Final = (
     '{"id": "1", "title": "bad \\ud800 char", "body": "index"}',
@@ -205,6 +205,7 @@ class FakeElasticsearch:
         self.search_responses: list[dict[str, Any]] = []
         self.explain_result: dict[str, Any] | Exception = {"matched": True, "explanation": {}}
         self.tokens: list[dict[str, Any]] = []
+        self.stored: dict[str, dict[str, Any]] = {}  # what get() finds, by document id
         self.fail_with: Exception | None = None  # raised by the next call
 
     def record(self, name: str, kwargs: dict[str, Any]) -> None:
@@ -245,6 +246,13 @@ class FakeElasticsearch:
     def search(self, **kwargs: Any) -> Response:
         self.record("search", kwargs)
         return Response(self.search_responses.pop(0))
+
+    def get(self, **kwargs: Any) -> Response:
+        self.record("get", kwargs)
+        doc_id = kwargs["id"]
+        if doc_id not in self.stored:
+            raise not_found({"_index": kwargs["index"], "_id": doc_id, "found": False})
+        return Response({"_id": doc_id, "found": True, "_source": self.stored[doc_id]})
 
     def explain(self, **kwargs: Any) -> Response:
         self.record("explain", kwargs)

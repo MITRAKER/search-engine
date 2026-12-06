@@ -47,15 +47,118 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Elasticsearch service container. The release workflow runs them too.
 - Dependabot updates for the Elasticsearch image.
 - `LEARNING.md` chapter 4: the same engine on Elasticsearch.
+- Search quality and speed, measured (`searchengine-bench`, from
+  `searchengine.benchmark`):
+  - `searchengine.evaluation`: judged queries, and nDCG@k, MRR@k,
+    precision@k, recall and average precision with trec_eval's definitions.
+    A judged query a run has no answer for scores 0. The metrics are checked
+    against trec_eval's own scores for 200 random rankings
+    (`tests/data/trec_eval.json`, recorded by
+    `scripts/make_trec_eval_golden.py`).
+  - A seeded, two-sided paired randomization test of each system's nDCG
+    against the first system's.
+  - The time of every query after 20 untimed warm-up queries (mean, median,
+    p95 and p99), and Elasticsearch's own time for its systems.
+  - Five systems: our BM25F with the title counted three times or alike, our
+    TF-IDF, Elasticsearch's `combined_fields`, and the `best_fields` query
+    that the BEIR toolkit sends to Elasticsearch.
+  - Reports as Markdown and JSON, and `--check REPORT`, which fails when a
+    quality score has moved by more than 0.0001 since a recorded report.
+  - Elasticsearch systems run on a new index that is deleted afterwards, even
+    when the run fails. An existing index is refused, not replaced.
+- SciFact, the BEIR benchmark, as judged queries: `fetch_scifact` downloads
+  it and checks the archive against a pinned SHA-256 before unpacking its
+  three files, and `load_scifact_claims` reads the claims as queries and the
+  abstracts they cite as relevant documents.
+- 12 judged queries for the sample documents
+  (`searchengine/data/sample_queries.jsonl`), so the benchmark runs without a
+  download.
+- `ElasticsearchEngine.rank()`, which asks only for ids and scores, and
+  `query_type="best_fields"` for `build_query`.
+- The recorded SciFact report, `benchmarks/scifact.json` and `.md`. Both
+  engines give the same BM25F ranking on all 300 claims: nDCG@10 0.686.
+- A CI job that runs both engines on SciFact on every push and fails if any
+  quality score moves, and `make bench` and `make scifact`.
+- `LEARNING.md` chapter 5: measuring search quality on SciFact.
+- A search page and its JSON API, `searchengine-web`
+  (`pip install -e ".[web]"`, with FastAPI and uvicorn):
+  - The page shows ranked results with their matching words marked, a
+    category filter with counts, "did you mean", titles completed as you
+    type, why each result got its score (a repeated word once, with how many
+    times it counts), each whole document, and both engines' rankings side
+    by side, each score in the digits Elasticsearch writes. A search is a
+    URL, so it can be shared, and Back and Forward go through earlier
+    searches. It works with the keyboard alone, at phone width, where a
+    word too long for the screen breaks rather than widening the page, and
+    in a dark color scheme.
+  - `GET /api/search`, `/api/autocomplete`, `/api/explain` and
+    `/api/documents?id=`, each over our engine or, with `engine=es`,
+    Elasticsearch, and `/api/health` over every engine, all described at
+    `/api/openapi.json`. Every parameter has limits (a fuzzy query may be
+    256 characters at most, a page number 1,000), and a request that breaks
+    them gets a 422 answer that lists the problems; any other page past the
+    first 1,000 results gets a 400.
+  - `searchengine-web --es` serves Elasticsearch too, at `--es-url` or
+    `$ES_URL`, and fills its index on the first run, as `searchengine` does.
+    `--data` and `--scifact` choose the documents. `--host` and
+    `--allowed-host` take IPv6 addresses too, and a malformed
+    `--allowed-host` wildcard is a usage error. Without the web extra, the
+    command says in one line what to install.
+  - Safe with any document text: the page never inserts it as HTML, a strict
+    Content-Security-Policy stops any script the page did not load itself,
+    and the server answers only requests for its own host names
+    (`--allowed-host` adds one), which stops DNS rebinding. Every answer
+    carries the security headers, even the 500 of a crash. It listens on
+    127.0.0.1 unless told otherwise.
+- Facets, snippets and autocomplete in our engine, the way Elasticsearch
+  gives them, so both engines answer the page alike:
+  - `InvertedIndex.search_page()`: the best hits, how many documents match,
+    and how many of them are in each category. Like a `post_filter`, a
+    category filter narrows the hits and the total but not the counts.
+  - `searchengine.highlight`: a title with its matching words marked, and a
+    snippet of about 160 characters where they are thickest, as plain-text
+    segments, never HTML. A phrase is marked only where it occurs, from its
+    first word to its last, as Elasticsearch marks it, and a match longer
+    than the snippet is shown whole, up to 10,000 characters (a run of
+    overlapping phrases only on our engine). Like Elasticsearch's
+    highlighter, it searches only the words that start in a text's first
+    million UTF-16 code units. `analyzer.term_spans()` says where each
+    searchable word of a text is.
+  - `searchengine.autocomplete.TitleCompleter`: titles that hold every word
+    typed so far, the last one perhaps only begun, as Elasticsearch's
+    `search_as_you_type` field finds them.
+- `ElasticsearchEngine.document()`, which returns one stored document, and
+  the category of each `EsHit`.
+- The search page in a container: a `Dockerfile` that builds the package's
+  wheel and installs it in a second stage, from a Python image pinned by
+  digest, to run as a user without root rights, with a health check.
+  `docker compose --profile web up -d --wait` starts it next to
+  Elasticsearch. Dependabot updates the Python image.
+- Browser tests (`make e2e`) that use the page in Playwright's Chromium as a
+  person would, by typing, clicking and pressing keys, with a hostile
+  document in the index and the Content-Security-Policy enforced. A page
+  that logs an error fails its test.
+- Integration tests that send every API request to both engines on a real
+  Elasticsearch and compare the answers: the same hits, scores, totals,
+  facets, marked words, explained scores (for word queries) and documents,
+  and the same titles to complete a prefix when no more than `k` documents
+  match it (Elasticsearch keeps the first `k` it finds, our engine the `k`
+  shortest).
+- CI jobs for the browser tests and for the Docker image (both engines
+  answer, from a user without root rights), and a step that serves the page,
+  its script, stylesheet and icon from the built wheel. The release workflow
+  runs the browser tests too.
+- `LEARNING.md` chapter 6: a web page and an API over both engines.
 
 ### Changed
 
 - The second Elasticsearch backend that came with #10
   (`searchengine.elasticsearch`) is replaced by `searchengine.es_engine`: one
-  backend, the one with exact scores and the index checks above. The SciFact
-  benchmark script from #10 now runs on it, and its recorded results, the
-  demo video and its commands stay.
-
+  backend, the one with exact scores and the index checks above. The demo
+  video and its commands stay.
+- The SciFact benchmark script from #10 is replaced by `searchengine-bench`,
+  which measures what it did and more. The script's first run, the one in
+  the demo video, stays in `docs/scifact-benchmark.md`.
 - BM25 scores (with `lucene_norms`, the default) are computed the way Lucene
   computes them: in 32-bit floats, rounded after every step. They now equal
   Elasticsearch's bit for bit, so documents that Elasticsearch scores equally
@@ -83,6 +186,41 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `scripts/make_parity_golden.py` builds its index and queries with
   `searchengine.es_dsl`, the code the engine uses. The recorded scores did
   not change.
+- With a page of results, Elasticsearch now returns only each hit's title
+  and category, not the whole document, and highlights a title whole and
+  any other field as one snippet of about 160 characters, as our engine
+  makes them.
+- Every warning still fails the tests, except one deprecation warning from
+  outside this project: FastAPI 0.165 imports `opentelemetry._logs`, which
+  opentelemetry-api 1.46 deprecated. `pyproject.toml` names it and says when
+  to remove the exception.
+- `InvertedIndex.add()` now also refuses two things the Elasticsearch loader
+  refuses: a field whose name or text holds a lone surrogate (JSON can hold
+  one, but UTF-8 cannot encode it, so no answer holding it could be sent),
+  and a category longer than the 256 characters the category filter takes.
+  So `searchengine`, `searchengine-web` and the Elasticsearch loader refuse
+  such a data file alike.
+
+### Fixed
+
+- `load()` reads an index file 1 MiB at a time, so loading a small file no
+  longer reserves memory for the largest file allowed.
+- `save()` refuses, before writing anything, an index that `load()` would
+  refuse as too large.
+- Every bad index file raises the same `ValueError`, which names the file.
+  Field names, spelling entries and document ids get the limits an index
+  gives them. A number too long for Python to read counts as bad JSON, in
+  index files and in JSON Lines files alike.
+- `parse()` takes only True or False for `fuzzy`, and
+  `resolve_field_weights` checks its field names.
+- A huge number given as a field weight, `k1` or a scoring statistic raises
+  `ValueError`, not `OverflowError`. A statistic may be at most the largest
+  value of the Java type Lucene keeps it in, and `bm25_tf` needs an average
+  length of at least 1, so no score is infinite or NaN.
+- The query length limit leaves room for the two quotes of a phrase of 64
+  of the longest words: it is now 16,385 characters.
+- Indexing and fuzzy search no longer check every token and every candidate
+  word again, which had made them up to 10% slower.
 
 ## [0.1.0] - 2026-11-17
 

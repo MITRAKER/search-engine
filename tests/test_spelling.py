@@ -74,6 +74,18 @@ def test_word_length_is_bounded_like_tokens():
     assert spelling.correct(too_long) == too_long
 
 
+def test_words_over_the_length_limit_are_never_corrected():
+    """Not even when an indexed word is within the allowed edits: only words
+    of up to MAX_WORD_LENGTH characters are compared. The analyzer drops
+    longer words from queries anyway."""
+    longest = "a" * MAX_WORD_LENGTH
+    spelling = make_spelling(longest)
+    for word in (longest + "a", longest + "aa"):  # one and two deletions away
+        assert spelling.candidates(word) == []
+        assert spelling.correct(word) == word
+    assert spelling.correct(longest[:-1] + "b") == longest  # within the limit: corrected
+
+
 @given(st.text(max_size=8), st.text(max_size=8), st.integers(min_value=0, max_value=4))
 def test_edit_distance_matches_reference(a, b, limit):
     assert edit_distance(a, b, limit) == min(reference_distance(a, b), limit + 1)
@@ -146,6 +158,16 @@ def test_candidates_come_best_first():
     spelling = make_spelling("card", "card", "cart", "care", "cord", "carts")
     assert spelling.candidates("carx") == ["card", "care", "cart"]
     assert spelling.candidates("card") == ["card", "care", "cart", "cord"]
+
+
+def test_candidates_check_only_the_word_they_are_given(monkeypatch):
+    """Indexed words were checked when they were added, so candidates()
+    does not check each one again as it compares them."""
+    spelling = make_spelling("card", "care", "cart", "cord", "carts")
+    checked: list[object] = []
+    monkeypatch.setattr("searchengine.spelling._check_word", checked.append)
+    assert spelling.candidates("carx") == ["card", "care", "cart"]
+    assert set(checked) == {"carx"}
 
 
 def test_candidates_are_capped(monkeypatch):

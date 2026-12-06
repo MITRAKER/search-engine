@@ -13,8 +13,8 @@ here is backed by a test in `tests/`, so when in doubt, read the test.
 | 2 | The engine, from scratch | ✅ |
 | 3 | Engineering like a professional team: CI/CD, quality gates, NASA/JPL rules | ✅ |
 | 4 | The same engine on Elasticsearch | ✅ |
-| 5 | Measuring search quality on SciFact | planned |
-| 6 | Web UI and API | planned |
+| 5 | Measuring search quality on SciFact | ✅ |
+| 6 | A web page and an API over both engines | ✅ |
 
 ---
 
@@ -441,8 +441,9 @@ Python and names the tool that enforces it. The short version:
    limit: text length, token length, query length, results.
 3. **No unbounded memory growth.** Data files are read one line at a time,
    and a line may be at most 10 MB. A saved index is read whole, so its file
-   may be at most 500 MB. Result lists are capped (1,000 hits, 50 spelling
-   candidates).
+   may be at most 500 MB, and `save()` refuses to write a larger one. It is
+   read 1 MiB at a time, so loading a small file takes little memory. Result
+   lists are capped (1,000 hits, 50 spelling candidates).
 4. **Short functions.** At most 60 lines and complexity 10.
 5. **Check for the impossible.** Every public function validates its inputs
    with clear errors; `assert` only guards internal invariants.
@@ -465,9 +466,11 @@ whose test is a true constant; recursion is found by building a **call graph**
 (which function calls which, looking names up the way Python does, so a
 nested helper that calls itself is found) and searching it for cycles. One
 file cannot show everything: a call through an object passed in as an
-argument, or into another module, is left to code review, and the checker's
-docstring says so. Its tests show both sides for each rule: code it must
-catch, and code it must leave alone, because a checker that cries wolf gets
+argument, or into another module, is left to code review. So are calls
+through a decorator that wraps a function, or through a method's other name
+in a class body, which the checker does not follow, and its docstring lists
+all of these. Its tests show both sides for each rule: code it must catch,
+and code it must leave alone, because a checker that cries wolf gets
 switched off. One test runs it on this project's code.
 
 ### 3.3 CI/CD with GitHub Actions
@@ -862,3 +865,747 @@ pytest -m integration                       # both engines side by side
    one edit (the "optimal string alignment" distance), as Lucene does. Then
    "rnak" gets the same suggestion from both engines: add an integration
    test that shows it.
+
+---
+
+## Chapter 5: Measuring search quality on SciFact
+
+Chapters 2 and 4 built two engines that agree with each other. Agreeing is
+not the same as being good. This chapter measures how good they are, on a
+benchmark that research papers use, and how fast they are. It also shows how
+to tell a real improvement from luck, and how CI stops the numbers from
+slipping.
+
+### What was built
+
+- `searchengine/evaluation.py`: judged queries, the five standard metrics
+  (nDCG, MRR, precision, recall, average precision), `evaluate()` for a
+  whole run, and a paired randomization test that says whether two systems
+  really differ.
+- `searchengine/datasets.py`: loaders for judged queries and for SciFact, and
+  `fetch_scifact()`, which downloads SciFact and checks it against a pinned
+  SHA-256 checksum.
+- `searchengine/benchmark.py`, the `searchengine-bench` command. It runs five
+  *systems* (an engine and a way of searching), scores and times each one,
+  and writes the report as Markdown and JSON. With `--check` it fails when a
+  quality score has moved since a recorded report.
+- `ElasticsearchEngine.rank()`: a lean request that returns only ids and
+  scores, with a `best_fields` query to compare against.
+- `searchengine/data/sample_queries.jsonl`: 12 judged queries for the sample
+  documents, so the benchmark runs without a download.
+- `benchmarks/scifact.json` and `benchmarks/scifact.md`: the recorded results.
+- A CI job that runs both engines on SciFact on every push, and fails if any
+  quality score moves.
+- `scripts/make_trec_eval_golden.py`, which records trec_eval's own scores
+  for 200 random rankings in `tests/data/trec_eval.json`. Our metrics must
+  agree with every one of them.
+
+### 5.1 How search quality is measured
+
+You cannot measure "good" without saying what the right answers are. A
+**test collection** does that, with three parts:
+
+| Part | What it is | In SciFact |
+|---|---|---|
+| Documents | what the engine searches | 5,183 abstracts of scientific papers |
+| Queries | what users ask | 300 claims, like "0-dimensional biomaterials show inductive properties." |
+| Relevance judgments ("qrels") | for each query, the documents a person judged relevant, with a grade | the abstracts each claim cites |
+
+A **run** is what an engine returns: a ranked list of document ids for every
+query. A metric compares the run with the judgments and gives a number from 0
+to 1. Scoring a fixed collection offline like this is called the **Cranfield
+paradigm**, after the experiments at Cranfield in the 1960s. TREC and BEIR
+work this way.
+
+Our own format for judged queries is JSON Lines:
+
+```json
+{"id": "q2", "query": "default ranking function in Elasticsearch", "relevant": {"2": 2, "3": 1, "5": 1}}
+```
+
+Grade 2 means highly relevant (document 2, "BM25 ranking function"), grade 1
+relevant ("TF-IDF", "Apache Lucene"). A document that is not listed counts as
+not relevant. That rule is a weakness of every test collection: a good
+document that nobody judged counts as a wrong answer.
+
+### 5.2 The metrics, by hand
+
+Our engine's top 5 for q2:
+
+| Rank | Document | Grade |
+|---|---|---|
+| 1 | 2, BM25 ranking function | 2 |
+| 2 | 4, Elasticsearch | 0 |
+| 3 | 5, Apache Lucene | 1 |
+| 4 | 14, Faceted search | 0 |
+| 5 | 13, Autocomplete | 0 |
+
+| Metric | The question it answers | q2, top 5 |
+|---|---|---|
+| **Precision@k** | how much of the top k is relevant? | 2 of 5 = 0.40 |
+| **Recall@k** | how many of the relevant documents are in the top k? | 2 of 3 = 0.67 |
+| **Reciprocal rank** | how far down is the first relevant one? 1 / its rank | 1 / 1 = 1.00 |
+| **Average precision** | the precision at each relevant document found, summed, divided by the number of relevant documents | (1/1 + 2/3) / 3 = 0.56 |
+| **nDCG@k** | are the best documents at the top? It uses the grades | 2.5 / 3.13 = 0.80 |
+
+Averaged over all the queries, reciprocal rank becomes **MRR** (mean
+reciprocal rank) and average precision **MAP** (mean average precision).
+
+**nDCG**, normalized discounted cumulative gain, is the main metric of BEIR
+and of most web search work, because it is the only one of the five that
+uses the grades. Each document's gain is its grade, and its rank r divides
+the gain by log2(r + 1), so lower ranks count less:
+
+```
+DCG@5  = 2/log2(2) + 0/log2(3) + 1/log2(4) + 0 + 0 = 2 + 0.5        = 2.5
+IDCG@5 = 2/log2(2) + 1/log2(3) + 1/log2(4)          = 2 + 0.63 + 0.5 = 3.13  (the best order)
+nDCG@5 = DCG@5 / IDCG@5                                              = 0.80
+```
+
+Dividing by the ideal DCG puts every query on the same scale, from 0 to 1,
+whether it has one relevant document or fifty.
+
+Details like these decide whether your numbers can be compared with
+published ones, so we follow **trec_eval**, the program TREC and BEIR score
+with:
+
+- The gain is the grade itself. Some papers use 2^grade - 1, which rewards
+  highly relevant documents more. With grades 0 and 1 only, as in SciFact,
+  the two agree.
+- Recall and average precision divide by *all* the query's relevant
+  documents, so a missed one counts as 0.
+- A judged query the run has no answer for scores 0 and still counts, as with
+  `trec_eval -c`. Otherwise an engine could look better by failing on the
+  hard queries.
+
+The report uses two cutoffs. **k = 10** for nDCG, MRR and precision, because
+people look at the first page. **depth = 100** for recall and MAP: whether a
+slower re-ranker, given our top 100, would have the right documents to work
+with.
+
+`test_scores_match_trec_eval` checks all five metrics against trec_eval's own
+scores for 200 random judged queries and rankings, recorded once with
+`pytrec_eval` by `scripts/make_trec_eval_golden.py`. Hypothesis tests check
+the rules every metric must follow: each score is between 0 and 1, putting
+the relevant documents first and the best grades first is a perfect score,
+and nothing after position k changes a score cut at k.
+
+### 5.3 SciFact and BEIR
+
+**SciFact** (Wadden et al., EMNLP 2020) was made for checking scientific
+claims. Annotators rewrote sentences that cite papers into claims, and each
+claim keeps the abstracts its sentence cited: those are the documents to
+find. Claims are short (12.5 words on average) and abstracts long (about 200
+words), and they often use different words for the same thing. A claim about
+"phosphatidylinositide 3-kinase" inhibitors cites three abstracts that only
+ever say "PI3K". That is the **vocabulary mismatch** problem, and an engine
+that matches words, like ours, cannot solve it: in 25 of the 339 judged
+(claim, abstract) pairs, the abstract is not in our top 100.
+
+**BEIR** (Thakur et al., NeurIPS 2021) gathers retrieval benchmarks from many
+fields, so that a model can be tested on data it was not trained on, with
+nDCG@10 as its main metric. SciFact is one of them. BEIR's SciFact test set is
+SciFact's 300 *dev* claims, because the test claims come without published
+judgments, and every one of its 339 judged pairs has grade 1. Our loader
+does the same: the title stays the title, the abstract's sentences are joined
+into the body, and each cited abstract is a relevant document with grade 1.
+
+The data is **downloaded, not copied** into this repository, because SciFact
+is shared under CC BY-NC 2.0. `fetch_scifact` checks the archive's SHA-256
+against a pinned value before it unpacks anything, so every run uses exactly
+the same data and a changed file is refused. It unpacks only the three files
+it needs, under names it chooses, so an archive cannot write outside its
+folder.
+
+### 5.4 Is the difference real?
+
+On the 300 claims, BM25F with the title counted three times scores 0.6860,
+and with equal weights 0.6798. Is the title weight better, or was it lucky on
+a few claims? Each claim's nDCG can be anywhere from 0 to 1, so a difference
+of 0.006 in the mean could be noise.
+
+A **paired randomization test** answers that. *Paired*, because both systems
+answer the same queries, so we compare them query by query. If the two
+systems were equally good, which one got a query's higher score would be luck,
+and swapping the two scores would change nothing. So:
+
+1. Take each query's difference: first system minus second.
+2. Many times (10,000 here), flip the sign of each difference at random, and
+   add them up.
+3. The **p-value** is the share of those totals that are at least as far from
+   zero as the real one.
+
+```python
+observed = abs(sum(differences))
+extreme = 0
+for _ in range(trials):
+    flipped = sum(d if random_bit() else -d for d in differences)
+    if abs(flipped) >= observed:
+        extreme += 1
+p = (extreme + 1) / (trials + 1)  # the real order counts as one of the orders
+```
+
+A small p, below 0.05 say, means random swaps rarely do as well, so the
+difference is unlikely to be luck. Smucker, Allan and Carterette (CIKM 2007)
+compared the significance tests used in information retrieval and recommend
+this one: it assumes nothing about how the scores are distributed. Our seed is
+fixed, so the same scores always give the same p.
+
+Three cautions:
+
+- **p is not the size of the effect.** With enough queries, a tiny difference
+  becomes "significant". Report the difference and p together.
+- **Many comparisons.** At 0.05, one comparison in 20 looks significant by
+  luck alone. Our report makes four comparisons with row 1, so treat a p near
+  0.05 with care. A Bonferroni correction would ask for 0.05 / 4 = 0.0125.
+- **Few queries prove little.** On the sample data's 12 queries, equal weights
+  differ from title x3 on one query only, and TF-IDF on three, by amounts that
+  almost cancel out. The test gives p = 1.0 for both. With one differing
+  query, flipping its sign cannot bring the total closer to zero, so every
+  random order is as extreme as the real one.
+
+### 5.5 Measuring speed fairly
+
+A perfect ranking that takes ten seconds is useless, so the benchmark times
+every query too, with these precautions:
+
+- **Warm up first.** The first queries pay for things the later ones do not:
+  loading code, filling caches, opening the connection to Elasticsearch, and
+  the Java virtual machine compiling the code it runs most. The first 20
+  queries run once, untimed.
+- **Report the tail, not just the average.** The mean and the median describe
+  a typical query. p95 and p99 are the times that 5% and 1% of the queries
+  exceed. Users notice the slow ones, and a page that waits for 100 servers
+  waits for the slowest. "The Tail at Scale" (Dean and Barroso, 2013) is the
+  classic read on why.
+- **Time what you compare.** `rank()` sends a lean request: no document text
+  (`"_source": false`), no snippets or facet counts, and
+  `"track_total_hits": false`, because counting every match costs time and a
+  ranking does not need the count. Our engine is timed the same way: one call
+  of `search` per query.
+- **Two clocks for Elasticsearch.** The time seen from Python includes the
+  client, the HTTP round trip and the JSON. Elasticsearch's own `took` covers
+  only the search, in whole milliseconds. The difference is the price of the
+  network and the client.
+- **Do not fail CI on speed.** Times depend on the machine and on whatever
+  else runs on it. The report shows them, but `--check` compares quality only.
+
+The percentiles come from `statistics.quantiles(times, n=100,
+method="inclusive")`, which interpolates between the measured times.
+
+### 5.6 The results
+
+| System | What it is |
+|---|---|
+| BM25F, title x3 | our engine as it ships: title words count three times |
+| BM25F, equal weights | our engine, with title and body counted alike |
+| TF-IDF, title x3 | our engine, with chapter 2's classic formula |
+| combined_fields, title x3 | Elasticsearch, with the same BM25F as row 1 |
+| best_fields, tie_breaker 0.5 | Elasticsearch, with the query the BEIR toolkit sends: each field scored on its own, then the best field's score plus half of the other's |
+
+The recorded run (`benchmarks/scifact.md`), on the 300 dev claims:
+
+| System | Engine | nDCG@10 | MRR@10 | P@10 | Recall@100 | MAP@100 | p (nDCG vs row 1) |
+|---|---|---|---|---|---|---|---|
+| BM25F, title x3 | scratch | 0.6860 | 0.6505 | 0.0900 | 0.9276 | 0.6450 |  |
+| BM25F, equal weights | scratch | 0.6798 | 0.6442 | 0.0893 | 0.9276 | 0.6393 | 0.1305 |
+| TF-IDF, title x3 | scratch | 0.6524 | 0.6138 | 0.0873 | 0.9092 | 0.6071 | 0.0003 |
+| combined_fields, title x3 | es | 0.6860 | 0.6505 | 0.0900 | 0.9276 | 0.6450 | 1.0000 |
+| best_fields, tie_breaker 0.5 | es | 0.6904 | 0.6564 | 0.0907 | 0.9142 | 0.6501 | 0.5130 |
+
+| System | Engine | Mean ms | Median ms | p95 ms | p99 ms | Inside Elasticsearch, median ms |
+|---|---|---|---|---|---|---|
+| BM25F, title x3 | scratch | 8.68 | 8.13 | 16.51 | 18.94 |  |
+| BM25F, equal weights | scratch | 8.89 | 8.47 | 16.85 | 21.97 |  |
+| TF-IDF, title x3 | scratch | 5.81 | 5.40 | 11.85 | 15.72 |  |
+| combined_fields, title x3 | es | 6.04 | 5.64 | 8.55 | 10.23 | 4.00 |
+| best_fields, tie_breaker 0.5 | es | 5.45 | 5.14 | 7.55 | 9.83 | 3.00 |
+
+What they say:
+
+- **The two engines agree on a real benchmark.** Our BM25F and Elasticsearch's
+  `combined_fields` get the same quality to every digit shown, and p = 1.0
+  because no claim's score differs. Compared directly, the two runs are
+  identical: for all 300 claims, both engines return the same 100 documents
+  in the same order. Chapter 4 showed this on 25 documents; this is 5,183.
+- **The title weight does not clearly help.** Equal weights score 0.006 less,
+  with p = 0.13: we cannot tell that from luck.
+- **BM25 beats TF-IDF.** TF-IDF scores 0.034 less, with p = 0.0003. Abstracts
+  are long, and this is what BM25's saturation and length normalization
+  (section 2.4) are for.
+- **`best_fields` is level with BM25F.** Its nDCG@10 is 0.004 higher, with
+  p = 0.51, and its recall@100 is lower: 0.914 against 0.928.
+- **Published numbers need their settings.** The BEIR paper reports an
+  nDCG@10 of 0.665 for BM25 on SciFact. That comes from Anserini, a toolkit
+  built on Lucene, with k1 = 0.9 and b = 0.4, and the title and text as
+  separate fields. The BEIR toolkit's own Elasticsearch search sends the
+  `best_fields` query above, with Elasticsearch's built-in `english`
+  analyzer. Our systems use k1 = 1.2 and b = 0.75, Elasticsearch's defaults,
+  and chapter 2's analyzer. "BM25" is a family, not one number: the analyzer,
+  k1 and b, and the way fields are combined all move the score. That is why a
+  paper must state them, and why we compare our systems on the same data, in
+  the same run.
+- **Speed.** Elasticsearch answers in 5.6 ms at the median, and our engine in
+  8.1 ms. At p99 it is 10 ms against 19 ms. About 4 ms of Elasticsearch's
+  time is the search itself; the rest is the client and the round trip.
+  TF-IDF is our fastest system because it ignores document length, while
+  BM25F works out the length part of every matching document, rounded the
+  way Lucene stores it, in 32-bit steps (once per query, for all of them at
+  once: section 2.4). Loading the 5,183 documents took 4.1 s into our index,
+  and 2.5 s into Elasticsearch.
+
+These times come from one run on one machine. Run the benchmark yourself and
+yours will differ; the quality scores will not.
+
+### 5.7 Keeping the numbers honest
+
+A benchmark run once is a claim. A benchmark that CI runs on every push keeps
+the claim true.
+
+- `benchmarks/scifact.json` holds the recorded report. The `benchmark` job in
+  CI downloads SciFact (its checksum pinned), runs both engines, and
+  `--check benchmarks/scifact.json` fails if any quality score has moved by
+  more than 0.0001, or if a system is not in the recording. The tables appear
+  on the job's summary page, and the JSON is kept for 30 days.
+- A change that is *meant* to move quality, a better analyzer for example,
+  records the report again in the same pull request (CONTRIBUTING.md says
+  how). The diff of `benchmarks/scifact.json` then shows the reviewer exactly
+  what moved.
+- The benchmark makes its own Elasticsearch index and deletes it afterwards,
+  even when the run fails. It refuses an index that already exists, because
+  that may hold someone's data.
+
+### Try it
+
+```bash
+searchengine-bench                           # our engine, the sample data's 12 judged queries
+docker compose up -d --wait                  # Elasticsearch, for the rest
+searchengine-bench --engine both             # both engines on the sample data
+searchengine-bench --scifact datasets/scifact --download --engine both   # SciFact, under a minute
+make scifact                                 # the same, checked against benchmarks/scifact.json
+searchengine-bench --scifact datasets/scifact --split train --queries 100
+```
+
+### Interview questions you can now answer
+
+- *How do you measure search quality offline?* With a test collection
+  (documents, queries and graded judgments), a run for each system, and
+  metrics such as nDCG@10.
+- *nDCG, MAP or MRR?* MRR when one good answer is enough, like a question
+  with one right page. MAP when every relevant document matters and the
+  judgments are yes or no. nDCG when the judgments are graded and the top
+  positions matter most.
+- *Why normalize DCG?* So that every query counts on the same scale, and the
+  queries with many relevant documents do not dominate the mean.
+- *Your change raised nDCG@10 from 0.686 to 0.690. Ship it?* Not on that
+  alone. Test it with a paired test over the queries (here p = 0.51: it could
+  be luck), look at the other metrics (recall@100 fell), and then test it
+  online, with real users.
+- *Why report p99 latency?* The mean hides the slow tail that users notice,
+  and a request that fans out to many servers waits for the slowest one.
+- *What are the limits of offline evaluation?* The judgments are incomplete
+  (a good document nobody judged counts as wrong), the queries may not look
+  like real traffic, and it says nothing about how users behave. Online A/B
+  tests and click metrics measure that.
+- *How do you stop quality from slipping?* Record the benchmark, fail CI when
+  a score moves, and record it again on purpose, in review.
+
+### Exercises
+
+1. Add systems with the title weight at 2 and at 5. Which is best on the dev
+   claims? Then run them on the train claims (`--split train`). Does the
+   winner hold? Tuning on the data you report on is overfitting.
+2. Try BEIR's k1 = 0.9 and b = 0.4 in our engine (`SearchOptions(k1=0.9,
+   b=0.4)`). Does nDCG@10 move towards 0.665? Is the change significant?
+3. Index SciFact in Elasticsearch with its built-in `english` analyzer, and
+   run the `best_fields` query on it. How much does the analyzer alone change
+   nDCG@10?
+4. Write a paired t-test and compare its p-values with the randomization
+   test's. When do they disagree?
+5. Add a 95% bootstrap confidence interval for each system's nDCG@10:
+   resample the 300 claims with replacement 10,000 times.
+6. Score nDCG with the gain 2^grade - 1, and find the sample queries whose
+   score changes. Why does no SciFact score change?
+7. Write a test that both engines return the same top 100 for every SciFact
+   claim, and run it in the CI job.
+
+---
+
+## Chapter 6: A web page and an API over both engines
+
+The engines so far answer on the command line. This chapter puts them behind
+a JSON API and a search page, the way a product would: type a query, see
+ranked results with the matching words marked, narrow them by category,
+complete titles as you type, see why each result got its score, and compare
+the two engines side by side.
+
+### What was built
+
+- **Our engine gets what the page needs.** `InvertedIndex.search_page` adds
+  the number of matches and facet counts to the hits, with a category
+  filter that works like Elasticsearch's `post_filter`.
+  `searchengine/highlight.py` marks the matching words and cuts snippets;
+  `searchengine/autocomplete.py` completes titles. Both work as
+  Elasticsearch does, and tests compare them with it.
+- **`searchengine/web/`**: the API (`app.py`, with FastAPI), one interface
+  over both engines (`backends.py`, `es_backend.py`), the command
+  `searchengine-web` (`cli.py`), and the page itself (`static/`: one HTML
+  file, one script, one stylesheet, no framework and no build step).
+- **Tests in four layers** (6.6), up to a real browser.
+- **A Docker image** and a Compose service that runs the page with
+  Elasticsearch (6.7).
+
+`pip install -e ".[web]"` adds FastAPI and uvicorn. The engines themselves
+still need nothing outside the standard library.
+
+### 6.1 The API
+
+FastAPI turns typed Python functions into HTTP endpoints. Each route declares
+its parameters as a Pydantic model, with their types and limits:
+
+```python
+class SearchParams(BaseModel, extra="forbid"):
+    q: str = Field(max_length=MAX_QUERY_LENGTH)
+    engine: Literal["scratch", "es"] = "scratch"
+    page: int = Field(default=1, ge=1, le=MAX_RESULTS)
+    size: int = Field(default=10, ge=1, le=MAX_PAGE_SIZE)
+```
+
+A request that breaks one of these limits gets a **422** answer listing the
+problems, before our code runs. `extra="forbid"` refuses parameters the
+route does not know, so a typo like `rankr=tfidf` is an error, not silently
+ignored. The same types describe the API in OpenAPI form at
+`/api/openapi.json`, and check what each route returns.
+
+A limit can depend on two parameters. On Elasticsearch a fuzzy word can
+cost far more than a plain one: for each fuzzy word, Elasticsearch builds an
+automaton of the words within two edits of it, in each field, and 64 long
+words take it seconds. So with `fuzzy=true` a query may hold at most 256
+characters. A `model_validator` checks that, because it sees all the
+parameters at once. On our engine the limit saves little: a plain query
+makes the same spelling scan, for "did you mean", for each word the index
+does not hold, so 64 such words (about 5 s on SciFact) cost it more than
+any fuzzy query the limit lets through.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/search` | a page of hits (title and snippet as marked segments), the total, facets, "did you mean", the time taken |
+| `GET /api/autocomplete` | titles that complete what was typed |
+| `GET /api/explain` | why one document got its score |
+| `GET /api/documents?id=...` | one whole document. The id goes in the query, because a path cannot carry every id: a browser reads `..` as the folder above |
+| `GET /api/health` | each engine: up or down, and how many documents it holds |
+
+Every endpoint but `/api/health` takes `engine=scratch` or `engine=es`;
+`/api/health` takes no parameter and reports every engine the server runs.
+Errors are mapped to status codes a client can act on: **400** for an
+argument the engine refuses (too many words, say), **503** when
+Elasticsearch cannot be reached, **502** when it answers with an error. The
+details of a 502 or 503 go to the server's log, not to the client: an error
+message can leak internals.
+
+Paging asks the engine for the best `page * size` hits and returns the last
+`size` of them. That is how Elasticsearch's `from` and `size` work too, and
+why both cap how deep you can go (1,000 results here, 10,000 by default in
+Elasticsearch): page 100 costs as much as one page of 1,000. Here a page
+number over 1,000 breaks `page`'s own limit, a **422**; a smaller page that
+still reaches past the first 1,000 results (`page * size` over 1,000) gets
+a **400** from the route.
+
+**One interface, two engines.** `backends.py` defines a `Protocol`, the
+methods the API needs, and each engine gets a class with those methods that
+turns its own results into the same plain dataclasses. The API never asks
+which engine answered. The Elasticsearch backend lives in its own module, so
+a server without Elasticsearch never imports the `elasticsearch` package.
+
+### 6.2 Facets, snippets and autocomplete, from scratch
+
+**Facets.** `search_page` scores every matching document once, counts the
+categories of all of them, and only then applies the category filter. So the
+counts still show what the other categories hold, and the user can switch
+with one click, as with Elasticsearch's `post_filter` (4.3). Equal counts are
+sorted by name in UTF-8 byte order, the order Lucene keeps its terms in, so
+the two engines list facets identically. Both engines refuse a document whose
+category is longer than the filter takes (256 characters): it would be a
+facet that no one could choose.
+
+**Snippets.** A results page shows each hit's title and a short piece of its
+text with the query's words marked. `highlight.py` finds the matches with the
+analyzer, the way the engine matches: the query "run" marks "Running", and a
+stopword is never marked. `term_spans` is the analyzer with character
+offsets and positions kept, so each term knows where its word is. The
+snippet is the window of about 160 characters that holds the most different
+query words (then the most matches), found in one pass with two pointers. It
+starts a little before its first match, for context, and is cut between
+words. Near the end of the text it starts earlier, so that it still holds
+about 160 characters.
+
+A **quoted phrase** marks only where the whole phrase occurs, as one piece
+from its first word to its last, as Elasticsearch marks it: "search engine"
+marks "Search-engines" in "Search-engines search", and not the last word.
+The same positions that let the engine match phrases (2.5) say where a
+phrase occurs: each term at the first one's position plus its offset in the
+query. Occurrences that overlap ("search search" in "search search search")
+merge into one mark; occurrences side by side stay two. A match longer than
+the window, such as a long quoted sentence, is still marked whole: the
+snippet grows to end with it, as Elasticsearch's passage always holds the
+match it starts with. Up to a point: past 10,000 characters the match is
+cut, maybe inside a word. And a run of overlapping occurrences is one
+match here, marked whole, while Elasticsearch marks only the part of it
+inside its passage, which can cut the run at either end. A later
+occurrence that the window's end cuts is not marked at all here;
+Elasticsearch marks it up to the end of its passage.
+
+**Safe by construction.** A snippet is not HTML. It is a list of segments,
+`[{"text": "An ", "match": false}, {"text": "inverted", "match": true}]`, and
+the page builds a `<mark>` element for each match. Elasticsearch's snippets
+arrive as HTML with `<mark>` tags; with `"encoder": "html"` it escapes the
+document's own text first, so `from_marked_html` can split on our tags and
+unescape the rest into the same segments.
+
+**Autocomplete.** `TitleCompleter` keeps an inverted index of title words
+and the same words in sorted order. Every word typed so far must be in the
+title, and the last one may be a prefix: all words that start with "inv" sit
+next to each other in the sorted list, so a binary search (`bisect`) finds
+the first one. Like Elasticsearch's `search_as_you_type` field, it neither
+stems nor drops stopwords: someone typing "the inv" means those words.
+
+### 6.3 Where the two engines differ on the page
+
+Through the API, the engines return the same hits with the same scores, the
+same totals, facets and "did you mean", and mark the same words (but for the
+phrases cut at a snippet's edge, in the table below). The same
+titles complete a prefix when no more than `k` documents match it (`k` is
+how many completions were asked for), though maybe in another order.
+`tests/test_web_integration.py` checks all of it on a live Elasticsearch.
+What differs, by design:
+
+| | From scratch | Elasticsearch |
+|---|---|---|
+| Snippet | the ~160-character window where the query's words are thickest; a run of overlapping phrase occurrences is marked whole, up to 10,000 characters, and a phrase that the window's end cuts is not marked | the best-scoring sentence (its unified highlighter scores passages, which are sentences, with BM25); a phrase is marked only inside the passage, which can cut a run of them at either end and one phrase at its end |
+| Completions | up to `k` titles: the shortest, then in alphabetical order | its first `k` hits by score, each title once, so maybe fewer than `k` titles; a one-word prefix scores every title alike, so they come in index order |
+| Fuzzy search, phrases on several fields | as in 4.4 | as in 4.4 |
+| Explanation | one part per word or phrase: idf, tf and the part's score | Elasticsearch's own explanation tree, as text |
+| TF-IDF | yes | not offered: the page disables it |
+
+In the sample's short texts both snippets hold the same matches. On long
+abstracts they can show different passages of the same document, both with
+the same words marked.
+
+### 6.4 The page
+
+The page is plain HTML, CSS and one JavaScript module: no framework and no
+build step, so what you read in `static/` is what runs.
+
+- **The URL holds the search** (`?q=...&category=...&page=2`).
+  `history.pushState` adds an entry for each new search, so a search can be
+  bookmarked or shared, and Back and Forward move between searches
+  (`popstate`). The search already in the URL, run again, replaces its own
+  entry (`history.replaceState`), and the skip link, which changes only the
+  URL's fragment, does not search again.
+- **Stale answers are dropped.** A new search aborts the one still running
+  (`AbortController`), and so does going back to the start page, so a slow
+  answer cannot overwrite a newer one. A click on a title aborts the
+  document asked for before it in the same way, and so does a new search
+  or a step Back or Forward.
+- **Autocomplete follows the ARIA combobox pattern**: the input has
+  `role="combobox"`, `aria-expanded` and `aria-activedescendant`, the list
+  `role="listbox"`. Arrow keys move through the titles (from the box, Down
+  goes to the first and Up to the last), Enter chooses one, Escape closes
+  the list. `aria-activedescendant` names the title that a screen reader
+  announces, so it goes when the list changes. Requests wait until typing
+  pauses for 120 ms (debouncing). Escape, leaving the box, emptying it, and
+  Back or Forward cancel both that wait and a request on its way, so a late
+  answer cannot open the list again. A title is chosen on `mousedown`,
+  before the input loses focus and closes the list.
+- **Accessible**: real `<button>`s and `<label>`s, a skip link past the
+  header, a status line that screen readers announce (`aria-live`), and the
+  explanation as a table with column headers.
+- **Comfortable anywhere**: one column on a phone. A word too long for its
+  box, such as a chemical name, breaks rather than widening the page or
+  hiding its end (`overflow-wrap: anywhere`). That holds in every place
+  that shows words from the documents, the URL or the query: titles,
+  snippets, categories, ids, the status line, "Did you mean", the
+  suggestions, the comparison, the document's dialog and Elasticsearch's
+  lines in "Why this score?". Our engine's table in "Why this score?"
+  breaks its words only on a phone held upright (480 pixels wide or less),
+  where it also gives its column of words all the room its numbers leave,
+  so a word there breaks only when it cannot fit. On wider screens its
+  words stay whole, and the rare word too long for the card scrolls inside
+  the table's box, which never widens the page. A dark theme follows the
+  system's (`prefers-color-scheme`), and there is no animation for people
+  who ask for less motion (`prefers-reduced-motion`).
+- **Compare the engines**: both rankings side by side, the places where they
+  differ highlighted, and each score in the fewest digits that tell 32-bit
+  floats apart, so equal means bit for bit. The digits are the ones
+  Elasticsearch writes (Java's `Float.toString`): of the decimals that
+  short, the closest to the score, and on an exact tie the one ending in an
+  even digit, so 2.00390625 is written 2.0039062, not 2.0039063.
+
+### 6.5 Security: a page that shows text nobody checked
+
+A search page shows text from documents, and any document may hold
+`<script>`. The defenses, from the inside out:
+
+1. **No text ever becomes HTML.** The script puts text into the page with
+   `textContent` and `createTextNode`, never `innerHTML`. A document's
+   `<img src=x onerror=...>` is shown as those characters. A test reads the
+   script and fails if it uses one of the usual ways to turn a string into
+   markup: setting or adding to `innerHTML` or `outerHTML` (`=` or `+=`),
+   `insertAdjacentHTML`, `document.write`, `createContextualFragment`,
+   `setHTMLUnsafe`, `parseHTMLUnsafe`, `DOMParser`, or an iframe's `srcdoc`.
+   Browser tests search for a document with markup in its title, text,
+   category and id, and check that none of it became an element, wherever
+   the page shows it: in the suggestions, the results (a phrase marked in a
+   title holds markup too), the categories, the status line, the comparison
+   and the document's dialog. They check the page itself, so they also catch
+   a way the script check cannot see, such as `el["innerHTML"] = text`.
+2. **A strict Content-Security-Policy**: `script-src 'self'` and no
+   `'unsafe-inline'`, so even injected markup could not run a script; the
+   browser refuses it. Scripts, styles and images come only from this server,
+   and `frame-ancestors 'none'` stops other sites from framing the page
+   (clickjacking).
+3. **Allowed host names.** A server on `localhost` is not safe from the web:
+   with **DNS rebinding**, a page on `evil.example` points its own name at
+   127.0.0.1 and then reads your server as if it were its own origin. The
+   server answers only requests whose `Host` header names it
+   (`TrustedHostMiddleware`): by default `localhost`, `127.0.0.1` and the
+   address given to `--host`, unless that address means every interface
+   (`0.0.0.0` or `::`, as in the container); `--allowed-host` adds more.
+   An IPv6 address is allowed as a browser writes it, in brackets: `[::1]`.
+   A rebound request still says `evil.example`, and gets a 400.
+4. **Listening on 127.0.0.1** by default, so other machines cannot reach it
+   unless you choose `--host`.
+5. **Other headers**: `X-Content-Type-Options: nosniff` (a file is only ever
+   what its type says), `Referrer-Policy: no-referrer`, a
+   `Permissions-Policy` that turns off camera, microphone and location, and
+   `Cache-Control: no-store` on the API. Every answer carries them, even the
+   500 of a crash. That needs care: Starlette always puts the middleware
+   that turns an exception into a 500 outside any middleware you add, so
+   `app.py` wraps the whole stack that Starlette builds instead.
+
+There is no CORS header, so other sites' scripts cannot read the API's
+answers. The interactive `/docs` page is turned off: it loads scripts from a
+CDN and runs inline scripts, which the policy forbids.
+
+### 6.6 Testing a web app, layer by layer
+
+1. **Pure parts** (`test_highlight.py`, `test_autocomplete.py`,
+   `test_facets.py`): snippets, marks, completions and facets, with
+   Hypothesis checking that a snippet is always a piece of the text and marks
+   only query words.
+2. **The API in process** (`test_web.py`, `test_web_cli.py`): FastAPI's
+   `TestClient` sends requests to the app without a server or a network;
+   Elasticsearch is the fake from 4.5. `searchengine-web` is tested by
+   replacing `uvicorn.run` with a stand-in that records the app.
+3. **Both engines on a live Elasticsearch** (`test_web_integration.py`):
+   every request goes to both engines, and the answers must agree. Texts
+   built to be tricky (phrases across punctuation, side by side,
+   overlapping, with a stopword inside, longer than a snippet, with
+   characters HTML would read) must be marked by our engine exactly as
+   Elasticsearch marks them, piece for piece. That is how the phrase marking of 6.2 was found and fixed: our
+   engine used to mark every word of a phrase wherever it occurred.
+4. **A real browser** (`test_web_e2e.py`, marked `e2e`): a real server runs
+   in a thread, and Playwright drives Chromium through the page as a person
+   would: typing, pressing keys, clicking, going back. The browser enforces
+   the Content-Security-Policy, and any error the page logs fails the test.
+   One test injects a script and checks that the policy stops it; another
+   loads a document full of markup and checks that none of it becomes
+   markup.
+
+Browser tests have a reputation for flakiness. Playwright's `expect` waits,
+up to a timeout, until what it checks is true, so a test never sleeps a
+fixed time and never races the page. CI runs them with `REQUIRE_BROWSER=1`,
+so a missing browser fails the job instead of skipping the tests.
+
+**A warning we cannot fix.** Any warning fails the tests (JPL rule 10). But
+FastAPI 0.165 imports a module that opentelemetry-api 1.46 deprecated, so
+importing FastAPI warns, and no change of ours can stop it. Turning warnings
+off would hide the next real one. Instead, `pyproject.toml` ignores exactly
+that one message, says why, and says when to remove the line: once FastAPI
+imports the new name. Every other warning still fails.
+
+### 6.7 Shipping it: Docker
+
+```bash
+docker compose --profile web up -d --wait    # the page and Elasticsearch: http://localhost:8000
+```
+
+The `Dockerfile` follows the usual rules for a production image:
+
+- **Two stages**: one builds the wheel, the other installs only the wheel
+  and what the server needs. No compiler, sources or build tools end up in
+  the image.
+- **A pinned base image**: `python:3.13-slim@sha256:...`. A tag like
+  `3.13-slim` moves; a digest names exactly one image. Dependabot proposes
+  updates, and CI tests them like any other change.
+- **No root**: the server runs as user `app`, so a hole in it is not root on
+  the container.
+- **A health check** that asks `/api/health`, so Docker, and Compose's
+  `--wait`, know when the server is really up.
+- **A small build context**: `.dockerignore` lets in only what the image
+  needs, so datasets, virtual environments and secrets never reach it.
+
+Inside a container, the server listens on every interface (`--host
+0.0.0.0`): the port is only reachable where Docker publishes it, and Compose
+publishes it on 127.0.0.1. The `web` service has a **profile**, so a plain
+`docker compose up` still starts Elasticsearch alone, for the tests.
+
+CI builds the image, starts it with Elasticsearch, and checks that the page
+and both engines answer, and that the server does not run as root. It also
+installs the built wheel in a clean environment and serves the page from it,
+fetching each of its files, which proves the HTML, script, stylesheet and
+icon are inside the package.
+
+### Try it
+
+```bash
+pip install -e ".[web,es]"
+searchengine-web                          # our engine: http://127.0.0.1:8000
+docker compose up -d --wait
+searchengine-web --es                     # both engines; try "Compare the engines"
+curl "http://127.0.0.1:8000/api/search?q=inverted+index&engine=es"
+curl -H "Host: evil.example" http://127.0.0.1:8000/api/health   # 400: not this server's name
+python -m playwright install chromium     # once
+make e2e                                  # the page in a real browser
+```
+
+### Interview questions you can now answer
+
+- *How do you stop XSS on a page that shows user content?* Never build HTML
+  from it: set text with `textContent`, or escape it on the server if you
+  must send HTML. Then add a Content-Security-Policy without
+  `'unsafe-inline'`, so a mistake cannot run a script.
+- *What is DNS rebinding, and why does a server on localhost care?* A page
+  makes its own domain resolve to 127.0.0.1, and the browser lets it read
+  that address as its own origin. Checking the `Host` header stops it.
+- *Why does deep paging get slow?* Page n of size s needs the best n * s
+  results, ranked. Elasticsearch caps it at 10,000 by default; for deeper
+  scrolling it offers `search_after`, which continues from the last hit's
+  sort values.
+- *Why a post_filter for facets?* So the counts show every category, not
+  only the chosen one, and the user can switch without another search.
+- *How do you test a web app?* In layers: pure functions, the API in process
+  with a fake backend, the API against the real backend, and a few journeys
+  in a real browser. Most tests at the bottom, few at the top: the test
+  pyramid.
+- *Why pin a Docker base image by digest?* A tag can move to a new image at
+  any time; a digest names exactly one, so the same build gives the same
+  image. A bot proposes updates, and CI tests them.
+
+### Exercises
+
+1. Add a "sort by" option (relevance, or title A to Z) to the API and the
+   page. What does a sort by title do to the meaning of the score?
+2. Make the from-scratch snippet pick the best sentence, as Elasticsearch
+   does. Do the two engines now show the same snippets on SciFact?
+3. Add `search_after` paging to the Elasticsearch backend, and a "more
+   results" button that uses it.
+4. Change `script-src 'self'` to `script-src 'self' 'unsafe-inline'`,
+   inject a script as `test_the_policy_stops_an_injected_inline_script`
+   does, and watch it run. (Removing `script-src` alone runs nothing:
+   scripts then fall back to `default-src 'none'`, which also blocks the
+   page's own script.) Put the policy back.
+5. Add a test that the page has no accessibility violations, with axe-core
+   injected through Playwright.
+6. Measure the API's latency under load with 20 concurrent clients. Where
+   does the time go: the engine, JSON, or the network?

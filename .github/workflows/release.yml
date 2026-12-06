@@ -45,6 +45,7 @@ jobs:
     env:
       ES_URL: http://localhost:9200
       REQUIRE_ES: "1" # the integration tests run too, and cannot be skipped
+      REQUIRE_BROWSER: "1" # and so do the browser tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,9 +59,11 @@ jobs:
             pyproject.toml
       - name: Install
         run: python -m pip install -c requirements-dev.txt -e ".[dev]" build
+      - name: Install Chromium, for the browser tests
+        run: python -m playwright install --with-deps --only-shell chromium
       - name: Check the tag matches the package version
         run: python scripts/release_notes.py --check-version "$GITHUB_REF_NAME"
-      - name: Run the full test suite one more time, on Elasticsearch too
+      - name: Run the full test suite one more time, on Elasticsearch and in a browser too
         run: pytest -q
       - name: Build sdist and wheel
         run: python -m build

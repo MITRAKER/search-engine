@@ -16,8 +16,11 @@ from .analyzer import MAX_TOKEN_LENGTH
 # letters, 1 edit for 3-5 letters and 2 edits for longer words.
 MAX_EDITS: Final = 2
 MAX_CANDIDATES: Final = 50
-# No indexed word is longer than the analyzer's longest token, so neither is
-# any word worth comparing. This also bounds edit_distance's work (JPL rule 2).
+# No indexed word is longer than the analyzer's longest token, so the
+# spelling index holds and compares words of at most this many characters,
+# which bounds edit_distance's work (JPL rule 2). A longer word is never
+# corrected, even when an indexed word is within the allowed edits of it.
+# The analyzer drops such words from queries anyway.
 MAX_WORD_LENGTH: Final = MAX_TOKEN_LENGTH
 
 
@@ -48,6 +51,16 @@ def edit_distance(a: str, b: str, limit: int = MAX_EDITS) -> int:
         raise ValueError("limit must be an int >= 0")
     if len(a) > MAX_WORD_LENGTH or len(b) > MAX_WORD_LENGTH:
         raise ValueError(f"words are limited to {MAX_WORD_LENGTH} characters")
+    return _edit_distance(a, b, limit)
+
+
+def _edit_distance(a: str, b: str, limit: int) -> int:
+    """``edit_distance`` without its checks.
+
+    ``candidates`` runs it on every indexed word of a plausible length, after
+    checking its own word once. Indexed words were checked as they were added,
+    or made by the analyzer, so both words are within ``MAX_WORD_LENGTH``.
+    """
     if abs(len(a) - len(b)) > limit:
         return limit + 1  # needs at least that many inserts or deletes
     previous = list(range(len(b) + 1))
@@ -90,7 +103,7 @@ class SpellingIndex:
                 raise ValueError("invalid spelling entry: every word must be a str")
             if not _is_count(count) or len(word) > MAX_WORD_LENGTH:
                 raise ValueError(f"invalid spelling entry {word[:50]!r}")
-            index.add(word, count)
+            index._add(word, count)
         return index
 
     def add(self, word: str, count: int = 1) -> None:
@@ -100,6 +113,16 @@ class SpellingIndex:
             raise ValueError(f"words are limited to {MAX_WORD_LENGTH} characters")
         if not _is_count(count):
             raise ValueError("count must be an int >= 1")
+        self._add(word, count)
+
+    def _add(self, word: str, count: int = 1) -> None:
+        """``add`` without its checks.
+
+        The index runs it for every token it indexes, and ``from_counts`` for
+        every entry it has checked. The analyzer only makes strings of at most
+        ``MAX_WORD_LENGTH`` characters, so checking each token again would
+        only slow indexing down.
+        """
         if word not in self.counts:
             self.counts[word] = 0
             self._by_length.setdefault(len(word), []).append(word)
@@ -111,7 +134,8 @@ class SpellingIndex:
         Best means fewest edits, then the more common word, then
         alphabetical order, so the answer never depends on insertion order.
         At most ``MAX_CANDIDATES`` are returned (JPL rule 3). A word longer
-        than any indexed word can have has none.
+        than ``MAX_WORD_LENGTH`` gets none, even when an indexed word one or
+        two letters shorter is within the allowed edits of it.
         """
         _check_word(word)
         if len(word) > MAX_WORD_LENGTH:
@@ -120,14 +144,14 @@ class SpellingIndex:
         found = []
         for length in range(len(word) - limit, len(word) + limit + 1):
             for candidate in self._by_length.get(length, ()):
-                distance = edit_distance(word, candidate, limit)
+                distance = _edit_distance(word, candidate, limit)
                 if distance <= limit:
                     found.append((distance, -self.counts[candidate], candidate))
         return [candidate for _, _, candidate in heapq.nsmallest(MAX_CANDIDATES, found)]
 
     def correct(self, word: str) -> str:
-        """Return the closest known word, or ``word`` itself if it is known
-        or nothing is close enough."""
+        """Return the closest known word, or ``word`` itself if it is known,
+        nothing is close enough, or it is longer than ``MAX_WORD_LENGTH``."""
         _check_word(word)
         if word in self.counts:
             return word

@@ -25,13 +25,13 @@ from elasticsearch import Elasticsearch, NotFoundError
 from .analyzer import tokenize
 from .es_dsl import (
     ANALYZER,
-    FACET_FIELD,
     MAX_AUTOCOMPLETE,
-    MAX_CATEGORY_LENGTH,
     SPELLING_FIELD,
+    QueryType,
     apply_suggestions,
     autocomplete_query,
     build_query,
+    build_rank_body,
     build_search_body,
     build_suggest_request,
     check_fields,
@@ -42,6 +42,7 @@ from .es_dsl import (
 )
 from .index import (
     DEFAULT_FIELDS,
+    FACET_FIELD,
     SearchOptions,
     check_options,
     normalize_doc_id,
@@ -63,8 +64,6 @@ BULK_CHUNK_SIZE: Final = 500  # documents per bulk request
 # Elasticsearch refuses a request.
 BULK_CHUNK_BYTES: Final = 10 * 2**20
 _INDEX_NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]{0,99}")
-# A lone surrogate: JSON can hold one ("\ud800"), but UTF-8 cannot encode it.
-_LONE_SURROGATE: Final = re.compile(r"[\ud800-\udfff]")
 # The live settings that must be ours, as flat_settings() writes them, except
 # k1 and b, which are compared as numbers.
 _COMPARED_SETTINGS: Final = ("index.analysis.", "index.similarity.")
@@ -83,16 +82,9 @@ class IndexingError(RuntimeError):
 def _json_size(source: Mapping[str, str]) -> int:
     """The size of a document as it is sent: JSON, in UTF-8.
 
-    Text that UTF-8 cannot encode (a lone surrogate) is refused here.
+    ``normalize_document`` has refused text that UTF-8 cannot encode.
     """
-    try:
-        return len(json.dumps(source, ensure_ascii=False).encode("utf-8"))
-    except UnicodeEncodeError:
-        name = next((k for k, v in source.items() if _LONE_SURROGATE.search(k + v)), "")
-        raise ValueError(
-            f"document {source['id']}: field {name!r} holds a lone surrogate, "
-            "which UTF-8 cannot encode"
-        ) from None
+    return len(json.dumps(source, ensure_ascii=False).encode("utf-8"))
 
 
 def _compared(settings: Mapping[str, Any]) -> dict[str, Any]:
@@ -104,6 +96,12 @@ def _compared(settings: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _category(source: Mapping[str, Any]) -> str | None:
+    """A hit's category, if it has one."""
+    category = source.get(FACET_FIELD)
+    return None if category is None else str(category)
+
+
 @dataclass(frozen=True, slots=True)
 class EsHit:
     """One result. Snippets are HTML-escaped, with the matches in <mark> tags."""
@@ -112,6 +110,7 @@ class EsHit:
     score: float
     title: str
     highlights: dict[str, list[str]]
+    category: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,6 +121,15 @@ class EsResult:
     total: int
     facets: dict[str, int]
     took_ms: int
+
+
+@dataclass(frozen=True, slots=True)
+class EsRanking:
+    """Only the ranking: document ids and scores, best first (for benchmarks)."""
+
+    doc_ids: list[str]
+    scores: list[float]
+    took_ms: int  # Elasticsearch's own time, without the trip over the network
 
 
 class ElasticsearchEngine:
@@ -306,17 +314,18 @@ class ElasticsearchEngine:
 
         Nothing is sent. Returns the documents as they would be indexed, so a
         caller can check a whole file before it deletes an index. Each one is
-        checked like ``InvertedIndex.add``, and for what Elasticsearch would
-        refuse. Each of these raises a ValueError that names the document and
-        the field:
+        checked as ``InvertedIndex.add`` checks it, and for what Elasticsearch
+        would refuse. Each of these raises a ValueError that names the
+        document and the field:
 
         * a field name that is blank, starts with "_" (Elasticsearch's own
           fields, like _id) or holds a "." (a path into an object, which can
           clash with a mapped field, as "title.complete" does);
         * a category longer than MAX_CATEGORY_LENGTH characters, the longest
           the category filter takes (Lucene refuses a keyword of more than
-          32,766 bytes);
-        * text that UTF-8 cannot encode: a lone surrogate, which JSON can hold.
+          32,766 bytes), and text that UTF-8 cannot encode (a lone
+          surrogate, which JSON can hold): ``InvertedIndex.add`` refuses
+          those too.
 
         It also refuses a document of more than MAX_DOCUMENT_BYTES as JSON.
         What only the server knows can still fail a load: a full disk, a
@@ -344,11 +353,6 @@ class ElasticsearchEngine:
                     f"document {doc_id}: field {name!r}: Elasticsearch needs a name that is "
                     "not blank, does not start with '_' and holds no '.'"
                 )
-        if len(source.get(FACET_FIELD, "")) > MAX_CATEGORY_LENGTH:
-            raise ValueError(
-                f"document {doc_id}: field {FACET_FIELD!r} is longer than "
-                f"{MAX_CATEGORY_LENGTH} characters"
-            )
         size = _json_size(source)  # the encoding is the costly part: done once
         if size > MAX_DOCUMENT_BYTES:
             raise ValueError(
@@ -378,7 +382,11 @@ class ElasticsearchEngine:
     # ---------- searching ----------
 
     def _query(
-        self, query: str, options: SearchOptions | None, field_weights: Mapping[str, float] | None
+        self,
+        query: str,
+        options: SearchOptions | None,
+        field_weights: Mapping[str, float] | None,
+        query_type: QueryType = "combined_fields",
     ) -> tuple[dict[str, Any], list[str]]:
         options = SearchOptions(k1=self.k1, b=self.b) if options is None else options
         check_options(options)
@@ -388,7 +396,30 @@ class ElasticsearchEngine:
                 "use the index's values, or recreate it with new ones"
             )
         weights = resolve_field_weights(self.fields, field_weights)
-        return build_query(query, options, weights), list(weights)
+        return build_query(query, options, weights, query_type), list(weights)
+
+    def rank(
+        self,
+        query: str,
+        *,
+        k: int = 10,
+        options: SearchOptions | None = None,
+        field_weights: Mapping[str, float] | None = None,
+        query_type: QueryType = "combined_fields",
+    ) -> EsRanking:
+        """Rank only: the ids and scores of the k best documents, for benchmarks.
+
+        ``query_type="best_fields"`` scores each field on its own instead of
+        as one (BM25F), like BEIR's Elasticsearch baseline.
+        """
+        es_query, _ = self._query(query, options, field_weights, query_type)
+        response = self.client.search(index=self.index, **build_rank_body(es_query, k)).body
+        hits = response["hits"]["hits"]
+        return EsRanking(
+            doc_ids=[str(hit["_id"]) for hit in hits],
+            scores=[float(hit["_score"]) for hit in hits],
+            took_ms=int(response["took"]),
+        )
 
     def search_body(
         self,
@@ -423,6 +454,7 @@ class ElasticsearchEngine:
                 score=float(hit["_score"]),
                 title=str(hit["_source"].get("title", "")),
                 highlights=dict(hit.get("highlight", {})),
+                category=_category(hit["_source"]),
             )
             for hit in response["hits"]["hits"]
         ]
@@ -452,6 +484,17 @@ class ElasticsearchEngine:
                 return dict(error.body)  # no such document (a missing index still raises)
             raise
         return dict(response.body)
+
+    def document(self, doc_id: str | int) -> dict[str, str] | None:
+        """The stored document with this id, or None if the index has none."""
+        doc_id = normalize_doc_id(doc_id)
+        try:
+            response = self.client.get(index=self.index, id=doc_id)
+        except NotFoundError as error:
+            if isinstance(error.body, dict) and error.body.get("found") is False:
+                return None  # no such document (a missing index still raises)
+            raise
+        return {str(name): str(value) for name, value in response.body["_source"].items()}
 
     def suggest(self, query: str) -> str | None:
         """'Did you mean ...?' from Elasticsearch's term suggester.

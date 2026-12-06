@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "collection": "SciFact (dev claims)",
+  "documents": 5183,
+  "queries": 300,
+  "k": 10,
+  "depth": 100,
+  "trials": 10000,
+  "index_seconds": {
+    "scratch": 4.097,
+    "es": 2.514
+  },
+  "environment": {
+    "python": "3.13.18",
+    "machine": "x86_64",
+    "elasticsearch": "9.5.5"
+  },
+  "systems": [
+    {
+      "name": "BM25F, title x3",
+      "engine": "scratch",
+      "quality": {
+        "nDCG@10": 0.686019,
+        "MRR@10": 0.650451,
+        "P@10": 0.09,
+        "Recall@100": 0.927556,
+        "MAP@100": 0.644997
+      },
+      "p_value": null,
+      "latency_ms": {
+        "mean": 8.679,
+        "p50": 8.135,
+        "p95": 16.511,
+        "p99": 18.944
+      },
+      "server_latency_ms": null
+    },
+    {
+      "name": "BM25F, equal weights",
+      "engine": "scratch",
+      "quality": {
+        "nDCG@10": 0.67983,
+        "MRR@10": 0.644247,
+        "P@10": 0.089333,
+        "Recall@100": 0.927556,
+        "MAP@100": 0.639282
+      },
+      "p_value": 0.1305,
+      "latency_ms": {
+        "mean": 8.89,
+        "p50": 8.473,
+        "p95": 16.847,
+        "p99": 21.974
+      },
+      "server_latency_ms": null
+    },
+    {
+      "name": "TF-IDF, title x3",
+      "engine": "scratch",
+      "quality": {
+        "nDCG@10": 0.652444,
+        "MRR@10": 0.613784,
+        "P@10": 0.087333,
+        "Recall@100": 0.909222,
+        "MAP@100": 0.60709
+      },
+      "p_value": 0.0003,
+      "latency_ms": {
+        "mean": 5.814,
+        "p50": 5.395,
+        "p95": 11.848,
+        "p99": 15.717
+      },
+      "server_latency_ms": null
+    },
+    {
+      "name": "combined_fields, title x3",
+      "engine": "es",
+      "quality": {
+        "nDCG@10": 0.686019,
+        "MRR@10": 0.650451,
+        "P@10": 0.09,
+        "Recall@100": 0.927556,
+        "MAP@100": 0.644997
+      },
+      "p_value": 1.0,
+      "latency_ms": {
+        "mean": 6.038,
+        "p50": 5.636,
+        "p95": 8.549,
+        "p99": 10.233
+      },
+      "server_latency_ms": {
+        "mean": 3.857,
+        "p50": 4.0,
+        "p95": 6.0,
+        "p99": 8.0
+      }
+    },
+    {
+      "name": "best_fields, tie_breaker 0.5",
+      "engine": "es",
+      "quality": {
+        "nDCG@10": 0.690402,
+        "MRR@10": 0.656446,
+        "P@10": 0.090667,
+        "Recall@100": 0.914222,
+        "MAP@100": 0.650066
+      },
+      "p_value": 0.513,
+      "latency_ms": {
+        "mean": 5.447,
+        "p50": 5.144,
+        "p95": 7.547,
+        "p99": 9.828
+      },
+      "server_latency_ms": {
+        "mean": 3.517,
+        "p50": 3.0,
+        "p95": 5.0,
+        "p99": 8.0
+      }
+    }
+  ]
+}

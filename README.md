@@ -12,7 +12,7 @@
 A search engine built twice: once from first principles in pure Python
 (inverted index, BM25F ranking, phrase search, typo tolerance), and once on
 Elasticsearch. Then the two are benchmarked against each other on a real
-information-retrieval dataset.
+information-retrieval dataset, and served side by side on a search page.
 
 **Highlight:** the from-scratch engine reproduces Elasticsearch's BM25
 scores bit for bit: word queries over several weighted fields (BM25F,
@@ -21,7 +21,9 @@ stores document lengths in one byte and computes in 32-bit floats, step by
 step, so even near ties sort the same way. A golden-file test checks this on
 every run. Its tokenizer gives Elasticsearch's terms down to Unicode casing,
 combining marks and letters beyond U+FFFF, and its Porter stemmer matches
-Elasticsearch's on all 36,007 words tested.
+Elasticsearch's on all 36,007 words tested. On the SciFact benchmark, both
+engines return the same top 100 documents, in the same order, for all 300
+claims.
 
 > 📘 **Learning as you go?** [LEARNING.md](LEARNING.md) explains every step:
 > what was built, why, the concepts and math behind it, interview questions
@@ -36,8 +38,10 @@ Elasticsearch's on all 36,007 words tested.
 | Ranking | BM25F with query-time field weights, TF-IDF | the same BM25F, through `combined_fields` |
 | Queries | OR, AND, exact phrases (with stopword gaps) | `combined_fields` with OR or AND, `multi_match` phrases |
 | Typos | Levenshtein distance, `AUTO` fuzziness, "did you mean" | `fuzziness: AUTO`, a term suggester for "did you mean" |
-| Product features | | facets, highlighted snippets, autocomplete |
+| Product features | facets, snippets with the matches marked, title autocomplete | the same, from aggregations, the highlighter and `search_as_you_type` |
 | Insight | `explain()` breaks every score down | the `_explain` API |
+| Evaluation | nDCG, MRR, precision, recall and MAP as trec_eval defines them, a significance test, latency percentiles | the same benchmark, through a lean ranking request |
+| Web | a search page and a JSON API over both engines (FastAPI), with a view that compares their rankings | |
 
 ## Quick start
 
@@ -83,6 +87,35 @@ print(engine.suggest("elastisearch rankng"))  # elasticsearch ranking
 print(engine.autocomplete("inverted ind"))  # ['Inverted index']
 ```
 
+### The search page
+
+```bash
+pip install -e ".[web,es]"
+searchengine-web                                   # our engine: open http://127.0.0.1:8000
+searchengine-web --es                              # both engines (docker compose up -d --wait first)
+docker compose --profile web up -d --wait          # or all of it in containers: http://localhost:8000
+```
+
+![The search page: results for "inverted index" with the matching words marked, categories to narrow them, and why the first result got its score](docs/web-ui.png)
+
+Results come with their matching words marked and a category filter with
+counts; titles complete as you type; "Why this score?" breaks a score down;
+and "Compare the engines" shows both rankings side by side, score for score:
+
+![Compare the engines: our engine and Elasticsearch rank the same six documents in the same order, with exactly the same scores](docs/web-ui-compare.png)
+
+The same search is a URL, so it can be shared. The page shows text from
+documents nobody checked, so it never treats that text as HTML, and a strict
+Content-Security-Policy stops any script it did not load itself. Its API is
+described at `/api/openapi.json`:
+
+```bash
+curl "http://127.0.0.1:8000/api/search?q=inverted+index&engine=es&category=indexing"
+```
+
+[LEARNING.md chapter 6](LEARNING.md#chapter-6-a-web-page-and-an-api-over-both-engines)
+explains how it works and how it is tested, up to a real browser.
+
 ### Demo
 
 [Watch the 26-second screen recording](docs/search-engine-demo.mp4) to see the
@@ -101,10 +134,44 @@ The first run creates the `searchengine` index and fills it from `--data`;
 later runs reuse it, and `--reindex` rebuilds it. The bundled Compose service
 is for development on your own machine: it listens on localhost only.
 
-Both engines reached **0.6860 nDCG@10** and **0.8164 Recall@10** across 300
-judged SciFact queries. Median latency on the benchmark machine was **42.88 ms**
-from scratch and **27.88 ms** with Elasticsearch. See the [benchmark report](docs/scifact-benchmark.md)
-for the methodology, p95 latency, and commands to reproduce the comparison.
+The benchmark table in the video is a first run on a Windows laptop
+([its report](docs/scifact-benchmark.md)). [Results on SciFact](#results-on-scifact)
+below has the full benchmark, which both runs agree with on quality.
+
+### Benchmark
+
+```bash
+searchengine-bench                                 # quality and speed on 12 judged sample queries
+searchengine-bench --scifact datasets/scifact --download --engine both   # both engines on SciFact
+make scifact                                       # the same, failing if a quality score moved
+```
+
+## Results on SciFact
+
+[SciFact](https://github.com/allenai/scifact) is one of the
+[BEIR](https://github.com/beir-cellar/beir) benchmarks: 5,183 abstracts of
+scientific papers, and 300 claims whose cited abstracts must be found. The
+recorded run ([benchmarks/scifact.md](benchmarks/scifact.md)):
+
+| System | Engine | nDCG@10 | Recall@100 | p (nDCG vs row 1) | Median ms | p99 ms |
+|---|---|---|---|---|---|---|
+| BM25F, title x3 | from scratch | 0.6860 | 0.9276 |  | 8.13 | 18.94 |
+| BM25F, equal weights | from scratch | 0.6798 | 0.9276 | 0.1305 | 8.47 | 21.97 |
+| TF-IDF, title x3 | from scratch | 0.6524 | 0.9092 | 0.0003 | 5.40 | 15.72 |
+| combined_fields, title x3 | Elasticsearch | 0.6860 | 0.9276 | 1.0000 | 5.64 | 10.23 |
+| best_fields, tie_breaker 0.5 | Elasticsearch | 0.6904 | 0.9142 | 0.5130 | 5.14 | 9.83 |
+
+- Both engines give the same BM25F ranking: the same scores and, for every
+  claim, the same 100 documents in the same order.
+- BM25 is clearly better than TF-IDF (p = 0.0003, a paired randomization
+  test). The other differences could be luck.
+- Elasticsearch answers faster than our pure-Python engine: 5.6 ms against
+  8.1 ms at the median, and its slowest 1% of queries about twice as fast.
+  Times depend on the machine; the quality scores do not, and CI fails if one
+  of them moves.
+
+[LEARNING.md chapter 5](LEARNING.md#chapter-5-measuring-search-quality-on-scifact)
+explains every column, and how these compare with published BM25 numbers.
 
 ## Project status
 
@@ -115,7 +182,7 @@ for the methodology, p95 latency, and commands to reproduce the comparison.
 | 2b | Professional engineering: CI/CD, quality gates, NASA/JPL rules | ✅ |
 | 3 | Elasticsearch: analyzers, boosting, autocomplete, facets, parity tests | ✅ |
 | 4 | Evaluation on SciFact: nDCG@10, recall, latency, from scratch vs Elasticsearch | ✅ |
-| 5 | Web UI and API | ⏳ |
+| 5 | Web UI and API: a search page over both engines, in Docker too | ✅ |
 
 ## Engineering
 
@@ -128,14 +195,25 @@ Every pull request must pass:
 - **Tests**: pytest and Hypothesis property tests on Python 3.11 to 3.14,
   golden-file tests against Elasticsearch's own output, coverage at least 95%
   (currently 100%), zero warnings allowed
+- **Browser tests**: Playwright drives the search page in Chromium, as a
+  person would, with its Content-Security-Policy enforced
 - **Integration tests**: both engines side by side on a real Elasticsearch,
   run in CI as a service container (the same image as `docker compose`,
   pinned by digest). Word queries must find the same documents with the same
   scores at any field weights; the few differences by design are
   [listed in LEARNING.md](LEARNING.md#44-where-the-two-engines-differ-on-purpose).
-- **Security**: CodeQL, `pip-audit`, Dependabot (Python packages, Actions and
-  the Elasticsearch image), dependency review, Actions pinned by SHA
-- **Packaging**: the wheel is built, installed in a clean environment and run
+  Through the web API too: the same hits, facets and marked words, and the
+  same titles to complete a prefix when no more than `k` documents match it,
+  `k` being how many completions were asked for.
+- **Benchmark**: both engines on SciFact, compared with the recorded report
+  ([benchmarks/scifact.json](benchmarks/scifact.json)). Any quality score
+  that moves fails the job; our metrics are checked against trec_eval's.
+- **Security**: CodeQL, `pip-audit`, Dependabot (Python packages, Actions,
+  and the Elasticsearch and Python images), dependency review, Actions
+  pinned by commit SHA and images by digest
+- **Packaging**: the wheel is built, installed in a clean environment and
+  run, the search page served from it; the Docker image is built, started
+  with Elasticsearch and checked to run without root rights
 
 CI also runs every day. Releases are cut by pushing a tag; see
 [CONTRIBUTING.md](CONTRIBUTING.md) and the [CHANGELOG](CHANGELOG.md).
@@ -149,16 +227,24 @@ searchengine/
   index.py       inverted index, BM25F and TF-IDF search, phrases, explain
   scoring.py     the ranking formulas
   spelling.py    edit distance and typo correction
-  datasets.py    JSON Lines and SciFact loaders
+  datasets.py    JSON Lines, judged queries and SciFact loaders
+  evaluation.py  nDCG, MRR, precision, recall, MAP, randomization test
+  benchmark.py   searchengine-bench: quality and speed of each system
   es_dsl.py      Elasticsearch settings and queries, built as plain data
   es_engine.py   the same engine on Elasticsearch
+  highlight.py   snippets, and the matching words marked
+  autocomplete.py  title autocomplete
   cli.py         command line, for both engines
-  data/          25-document sample dataset
-scripts/         SciFact benchmark, JPL rule checker, golden-file recorder, release notes
-tests/           unit, property-based, golden-file and integration tests
-                 (Elasticsearch as the oracle)
-docs/            coding standard
-docker-compose.yml   Elasticsearch for development, pinned by digest
+  web_entry.py   starts searchengine-web, or says that it needs the web extra
+  web/           searchengine-web: the JSON API (FastAPI) and the search page (static/)
+  data/          25-document sample dataset, and 12 judged queries for it
+scripts/         JPL rule checker, golden-file recorders, release notes
+benchmarks/      the recorded SciFact report, which CI compares against
+tests/           unit, property-based, golden-file, integration and browser
+                 tests (Elasticsearch as the oracle)
+docs/            coding standard, first benchmark run, demo video, screenshots
+Dockerfile       the search page in a container, without root rights
+docker-compose.yml   Elasticsearch for development, pinned by digest; the page with --profile web
 ```
 
 ## Contributing

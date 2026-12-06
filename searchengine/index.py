@@ -18,9 +18,11 @@ Elasticsearch's ``combined_fields`` query runs, so both give the same scores.
 
 from __future__ import annotations
 
+import dataclasses
 import heapq
 import itertools
 import json
+import re
 from array import array
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -51,11 +53,11 @@ from .scoring import (
     _lucene_norm_inverses,
     _lucene_weight,
     _lucene_weighted_lengths,
+    _tfidf_tf,
     bm25_idf,
     check_bm25_params,
     lucene_weighted_total,
     tfidf_idf,
-    tfidf_tf,
 )
 from .spelling import SpellingIndex
 
@@ -67,14 +69,25 @@ DEFAULT_FIELD_WEIGHTS: Final[Mapping[str, float]] = MappingProxyType({"title": 3
 MAX_FIELDS: Final = 32
 MAX_RESULTS: Final = 1000
 MAX_QUERY_TERMS: Final = 64
-# Room for MAX_QUERY_TERMS words of the longest kind. Checked before any
+# Room for a quoted phrase of MAX_QUERY_TERMS words of the longest kind: the
+# words, a space between each two, and the two quotes. Checked before any
 # analysis, so a huge query costs nothing before it is rejected.
-MAX_QUERY_LENGTH: Final = MAX_QUERY_TERMS * (MAX_TOKEN_LENGTH + 1)
+MAX_QUERY_LENGTH: Final = MAX_QUERY_TERMS * MAX_TOKEN_LENGTH + (MAX_QUERY_TERMS - 1) + 2
 # An index file is read whole, so its size is capped. Parsed, it takes about
 # twelve times this much memory.
 MAX_INDEX_BYTES: Final = 500_000_000
+# An index file is read this many bytes at a time, so reading a file takes
+# memory for its real size and one chunk, never for the largest file allowed.
+_READ_CHUNK_BYTES: Final = 2**20
 MAX_DOC_ID_LENGTH: Final = 512  # Elasticsearch's limit for _id, in bytes
+# A lone surrogate: JSON can hold one ("\ud800"), but UTF-8 cannot encode it.
+_LONE_SURROGATE: Final = re.compile(r"[\ud800-\udfff]")
 FORMAT_VERSION: Final = 2
+# Facets: matching documents counted by the value of one stored field, as
+# Elasticsearch's "terms" aggregation counts them (see ``search_page``).
+FACET_FIELD: Final = "category"
+MAX_FACETS: Final = 50
+MAX_CATEGORY_LENGTH: Final = 256  # characters
 
 # term -> doc id -> field -> positions
 Postings: TypeAlias = dict[str, dict[str, dict[str, list[int]]]]
@@ -95,6 +108,23 @@ class ParsedQuery:
 
     tokens: tuple[Token, ...]
     phrase: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SearchPage:
+    """What a search page shows: the best hits, how many matched, and facets.
+
+    ``facets`` maps each category to its number of matching documents.
+    ``parsed`` is the query as it was searched, fuzzy corrections included,
+    so the caller can mark its words without parsing it again: the fuzzy
+    corrections are the costly part of a search. Pages are compared by what
+    they show, so ``parsed`` is left out of the comparison.
+    """
+
+    hits: list[Hit]
+    total: int
+    facets: dict[str, int]
+    parsed: ParsedQuery = dataclasses.field(default=ParsedQuery((), phrase=False), compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,7 +198,12 @@ def normalize_document(doc: Mapping[str, Any]) -> dict[str, str]:
     """Check a document and return the copy of it that gets stored.
 
     The id may be a str or an int and is stored as a str. Every other value
-    must be a string.
+    must be a string. No name or value may hold a lone surrogate: JSON can
+    hold one, as the escape "\\ud800", but UTF-8 cannot encode it, so no
+    answer that holds it could be sent, and Elasticsearch could not take it.
+    A category may be MAX_CATEGORY_LENGTH characters at most, the longest
+    the category filter takes: a longer one would be a facet that no one
+    could choose.
     """
     if not isinstance(doc, Mapping):
         raise TypeError(f"a document must be a mapping, not {type(doc).__name__}")
@@ -179,39 +214,62 @@ def normalize_document(doc: Mapping[str, Any]) -> dict[str, str]:
             continue
         if not isinstance(name, str) or not isinstance(value, str):
             raise TypeError(f"document {doc_id}: field {name!r} must be a string")
+        if _LONE_SURROGATE.search(name) or _LONE_SURROGATE.search(value):
+            raise ValueError(
+                f"document {doc_id}: field {name!r} holds a lone surrogate, "
+                "which UTF-8 cannot encode"
+            )
         stored[name] = value
+    if len(stored.get(FACET_FIELD, "")) > MAX_CATEGORY_LENGTH:
+        raise ValueError(
+            f"document {doc_id}: field {FACET_FIELD!r} is longer than "
+            f"{MAX_CATEGORY_LENGTH} characters"
+        )
     return stored
+
+
+_FIELD_WEIGHTS_RULE: Final = (
+    f"field weights must be numbers from {MIN_FIELD_WEIGHT:g} to {MAX_FIELD_WEIGHT:g},"
+    " for at least one field"
+)
 
 
 def resolve_field_weights(
     fields: Sequence[str], field_weights: Mapping[str, float] | None
 ) -> dict[str, float]:
-    """Check field weights and return them in field order.
+    """Check field names and weights, and return the weights in field order.
 
+    ``fields`` must be 1 to ``MAX_FIELDS`` distinct names, as for an index.
     Only fields that get a weight are searched. ``None`` means the defaults:
     ``DEFAULT_FIELD_WEIGHTS``, and 1.0 for any other field. A weight must be
     between ``MIN_FIELD_WEIGHT`` and ``MAX_FIELD_WEIGHT``.
     """
+    names = check_field_names(fields)
     if field_weights is None:
-        return {field: DEFAULT_FIELD_WEIGHTS.get(field, 1.0) for field in fields}
+        return {field: DEFAULT_FIELD_WEIGHTS.get(field, 1.0) for field in names}
     if not isinstance(field_weights, Mapping):
         raise TypeError("field_weights must be a mapping of field name to weight")
-    unknown = set(field_weights) - set(fields)
+    unknown = set(field_weights) - set(names)
     if unknown:
-        raise ValueError(f"unknown fields {sorted(unknown, key=str)}; fields are {list(fields)}")
-    weights: dict[str, float] = {}
-    for field in fields:
-        if field in field_weights:
-            weight = field_weights[field]
-            if isinstance(weight, bool) or not isinstance(weight, (int, float)):
-                raise TypeError(f"the weight of {field!r} must be a number")
-            weights[field] = float(weight)
-    if not weights or not all(MIN_FIELD_WEIGHT <= w <= MAX_FIELD_WEIGHT for w in weights.values()):
-        raise ValueError(
-            f"field weights must be numbers from {MIN_FIELD_WEIGHT:g} to {MAX_FIELD_WEIGHT:g},"
-            " for at least one field"
-        )
+        raise ValueError(f"unknown fields {sorted(unknown, key=str)}; fields are {list(names)}")
+    weights = {
+        field: _field_weight(field, field_weights[field])
+        for field in names
+        if field in field_weights
+    }
+    if not weights:
+        raise ValueError(_FIELD_WEIGHTS_RULE)
     return weights
+
+
+def _field_weight(field: str, weight: object) -> float:
+    """Check one weight. It is compared with the limits before it becomes a
+    float, so even a huge int gets the ValueError, not an OverflowError."""
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+        raise TypeError(f"the weight of {field!r} must be a number")
+    if not MIN_FIELD_WEIGHT <= weight <= MAX_FIELD_WEIGHT:
+        raise ValueError(_FIELD_WEIGHTS_RULE)
+    return float(weight)
 
 
 def _check_query(query: object) -> None:
@@ -244,6 +302,22 @@ def check_options(options: SearchOptions) -> None:
     check_bm25_params(options.k1, options.b)
 
 
+def check_category(category: object) -> None:
+    """A category filter: None (no filter), or 1 to MAX_CATEGORY_LENGTH characters."""
+    if category is not None and (
+        not isinstance(category, str) or not 0 < len(category) <= MAX_CATEGORY_LENGTH
+    ):
+        raise ValueError(f"category must be a str of 1 to {MAX_CATEGORY_LENGTH} characters")
+
+
+def _check_k(k: object) -> None:
+    """How many results: an int from 1 to MAX_RESULTS."""
+    if isinstance(k, bool) or not isinstance(k, int):
+        raise TypeError("k must be an int")
+    if not 1 <= k <= MAX_RESULTS:
+        raise ValueError(f"k must be between 1 and {MAX_RESULTS}")
+
+
 def _follows_lucene(options: SearchOptions) -> bool:
     """Whether scores are computed in Lucene's steps, in 32-bit floats."""
     return options.ranker == "bm25" and options.lucene_norms
@@ -268,6 +342,26 @@ def check_field_names(fields: Iterable[str]) -> tuple[str, ...]:
 # ---------- checking a saved index before trusting it ----------
 
 
+def _read_index_file(path: str | Path) -> bytearray:
+    """The bytes of an index file, read one chunk at a time.
+
+    At most MAX_INDEX_BYTES + 1 bytes are read, so a larger file, or an
+    endless one, is refused without reading all of it.
+    """
+    content = bytearray()
+    with Path(path).open("rb") as file:
+        # A read returns every byte it asks for until the file ends, so these
+        # reads get the whole file, or MAX_INDEX_BYTES + 1 bytes of it.
+        for _ in range(MAX_INDEX_BYTES // _READ_CHUNK_BYTES + 1):
+            chunk = file.read(min(_READ_CHUNK_BYTES, MAX_INDEX_BYTES + 1 - len(content)))
+            if not chunk:
+                break  # the end of the file
+            content += chunk
+    if len(content) > MAX_INDEX_BYTES:
+        raise ValueError(f"{path} is larger than {MAX_INDEX_BYTES} bytes")
+    return content
+
+
 def _corrupt(path: str | Path, what: str) -> ValueError:
     return ValueError(f"{path} is corrupt: {what}")
 
@@ -277,9 +371,11 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_TEXT_LENGTH
 
 
-def _check_index_data(data: object, path: str | Path) -> dict[str, Any]:
+def _check_index_data(data: object, path: str | Path) -> tuple[dict[str, Any], SpellingIndex]:
     """Check a loaded index file completely, so a bad file fails here and
-    not later, deep inside a search (JPL rule 7)."""
+    not later, deep inside a search (JPL rule 7). Every problem raises the
+    same ValueError, naming the file. The spelling counts are checked as
+    the spelling index is rebuilt from them, so that is returned too."""
     expected = {
         "fields": list,
         "docs": dict,
@@ -292,20 +388,29 @@ def _check_index_data(data: object, path: str | Path) -> dict[str, Any]:
     for key, kind in expected.items():
         if not isinstance(data.get(key), kind):
             raise _corrupt(path, f"{key!r} should be a {kind.__name__}")
-    fields = data["fields"]
-    if not fields or len(set(fields)) != len(fields) or not all(isinstance(f, str) for f in fields):
-        raise _corrupt(path, "'fields' should hold distinct names")
+    try:
+        fields = check_field_names(data["fields"])  # the limits an index puts on them
+    except (TypeError, ValueError) as error:
+        raise _corrupt(path, str(error)) from error
     _check_documents(data["docs"], data["field_lengths"], fields, path)
     _check_postings(data["postings"], data["field_lengths"], set(fields), path)
-    return data
+    try:
+        spelling = SpellingIndex.from_counts(data["spelling"])
+    except ValueError as error:
+        raise _corrupt(path, str(error)) from error
+    return data, spelling
 
 
 def _check_documents(
-    docs: dict[str, Any], lengths: dict[str, Any], fields: list[str], path: str | Path
+    docs: dict[str, Any], lengths: dict[str, Any], fields: tuple[str, ...], path: str | Path
 ) -> None:
     if set(docs) != set(lengths):
         raise _corrupt(path, "documents and lengths disagree")
     for doc_id, doc in docs.items():
+        try:
+            normalize_doc_id(doc_id)  # the limits add() applies
+        except ValueError as error:
+            raise _corrupt(path, f"{error}: {doc_id[:50]!r}") from error
         if not isinstance(doc, dict) or doc.get("id") != doc_id:
             raise _corrupt(path, f"document {doc_id!r} is not stored under its id")
         if not all(isinstance(value, str) for value in doc.values()):
@@ -400,7 +505,7 @@ class InvertedIndex:
         for token in tokens:
             fields = self.postings.setdefault(token.term, {}).setdefault(doc_id, {})
             fields.setdefault(field, []).append(token.position)
-            self.spelling.add(token.surface)
+            self.spelling._add(token.surface)  # the analyzer's tokens need no checks
 
     def _count_lengths(self, lengths: Mapping[str, int]) -> None:
         for field, length in lengths.items():
@@ -482,9 +587,11 @@ class InvertedIndex:
     ) -> ParsedQuery:
         """Analyze a query. Wrap it in double quotes for an exact phrase.
 
-        With ``fuzzy``, a word that is not in ``fields`` (default: all fields)
-        is replaced by the closest word that is.
+        With ``fuzzy`` (True or False), a word that is not in ``fields``
+        (default: all fields) is replaced by the closest word that is.
         """
+        if not isinstance(fuzzy, bool):
+            raise TypeError("fuzzy must be True or False")
         text, phrase = split_phrase(query)
         searched = self.fields if fields is None else check_field_names(fields)
         unknown = set(searched) - set(self.fields)
@@ -662,7 +769,7 @@ class InvertedIndex:
     ) -> float:
         """The tf part of TF-IDF, or of BM25 with exact lengths, in 64-bit floats."""
         if options.ranker == "tfidf":
-            return tfidf_tf(tf)
+            return _tfidf_tf(tf)
         return _bm25_tf(tf, self._exact_length(doc_id, weights), avgdl, options.k1, options.b)
 
     def _prepare(
@@ -693,12 +800,64 @@ class InvertedIndex:
         ties (see ``SearchOptions``). Ties are broken by document id, so
         results are always reproducible.
         """
-        if isinstance(k, bool) or not isinstance(k, int):
-            raise TypeError("k must be an int")
-        if not 1 <= k <= MAX_RESULTS:
-            raise ValueError(f"k must be between 1 and {MAX_RESULTS}")
+        _check_k(k)
         clauses, weights, options = self._prepare(query, options, field_weights)
+        return self._best(self._score_docs(clauses, weights, options), k)
+
+    def search_page(
+        self,
+        query: str,
+        *,
+        k: int = 10,
+        options: SearchOptions | None = None,
+        field_weights: Mapping[str, float] | None = None,
+        category: str | None = None,
+    ) -> SearchPage:
+        """``search``, with what a search page shows around the hits.
+
+        ``total`` is how many documents match, and ``facets`` how many of
+        them are in each category (the ``category`` field): the
+        MAX_FACETS largest, largest first, then by name. With a
+        ``category``, only the matches in it are ranked and counted in
+        ``total``, while ``facets`` still counts every category. So a user
+        sees what the other categories hold, and can switch to one. That is
+        what Elasticsearch's ``post_filter`` does, and both engines give the
+        same answer, worked out in one pass over the matches. The page also
+        keeps the parsed query, for the caller to mark its words.
+        """
+        _check_k(k)
+        check_category(category)
+        # _prepare's steps, but keeping the parsed query (see SearchPage).
+        options = SearchOptions() if options is None else options
+        check_options(options)
+        weights = resolve_field_weights(self.fields, field_weights)
+        parsed = self.parse(query, fuzzy=options.fuzzy, fields=weights)
+        clauses = self._clauses(parsed, weights, _follows_lucene(options))
         scores = self._score_docs(clauses, weights, options)
+        facets = self._facets(scores)
+        if category is not None:
+            scores = {
+                doc_id: score
+                for doc_id, score in scores.items()
+                if self.docs[doc_id].get(FACET_FIELD) == category
+            }
+        return SearchPage(self._best(scores, k), len(scores), facets, parsed)
+
+    def _facets(self, doc_ids: Iterable[str]) -> dict[str, int]:
+        """The documents per category, as Elasticsearch's terms aggregation counts them.
+
+        A document without a category is not counted. Equal counts are in
+        name order, which for Python strings is the order of their UTF-8
+        bytes, the order Lucene keeps its terms in.
+        """
+        counts = Counter(
+            self.docs[doc_id][FACET_FIELD] for doc_id in doc_ids if FACET_FIELD in self.docs[doc_id]
+        )
+        top = heapq.nsmallest(MAX_FACETS, counts.items(), key=lambda item: (-item[1], item[0]))
+        return dict(top)
+
+    def _best(self, scores: Mapping[str, float], k: int) -> list[Hit]:
+        """The k best of the scored documents, best first, ties by id."""
         # Like Lucene's boolean queries, we add a document's clause scores in a
         # 64-bit float and round the sum to a 32-bit float (array("f") rounds
         # them all at once). Following Lucene, each clause score is already
@@ -746,7 +905,11 @@ class InvertedIndex:
     # ---------- persistence ----------
 
     def save(self, path: str | Path) -> None:
-        """Write the whole index to a JSON file."""
+        """Write the whole index to a JSON file.
+
+        The JSON is built first. If it is longer than ``MAX_INDEX_BYTES``,
+        which ``load`` refuses, a ValueError is raised and nothing is written.
+        """
         data = {
             "format": FORMAT_VERSION,
             "fields": list(self.fields),
@@ -755,32 +918,38 @@ class InvertedIndex:
             "postings": self.postings,
             "spelling": self.spelling.counts,
         }
-        Path(path).write_text(json.dumps(data), encoding="utf-8")
+        content = json.dumps(data).encode("utf-8")
+        if len(content) > MAX_INDEX_BYTES:
+            raise ValueError(
+                f"{path} would be {len(content)} bytes, larger than the {MAX_INDEX_BYTES}"
+                " that load() reads; nothing was written"
+            )
+        Path(path).write_bytes(content)
 
     @classmethod
     def load(cls, path: str | Path) -> InvertedIndex:
         """Read an index written by ``save``, checking all of it first.
 
-        The file is read whole, so it may be at most ``MAX_INDEX_BYTES`` long.
+        The file is read whole, one chunk at a time: it may be at most
+        ``MAX_INDEX_BYTES`` long, and reading it takes memory for its real
+        size plus one chunk.
         """
-        with Path(path).open("rb") as file:
-            content = file.read(MAX_INDEX_BYTES + 1)  # never more than the limit
-        if len(content) > MAX_INDEX_BYTES:
-            raise ValueError(f"{path} is larger than {MAX_INDEX_BYTES} bytes")
         try:
-            raw = json.loads(content.decode("utf-8"))
+            text = _read_index_file(path).decode("utf-8")
         except UnicodeDecodeError as error:
             raise _corrupt(path, "not valid UTF-8") from error
-        except json.JSONDecodeError as error:
-            raise _corrupt(path, f"invalid JSON: {error.msg}") from error
+        try:
+            raw = json.loads(text)
+        except ValueError as error:  # bad JSON, or a number too long for Python to read
+            raise _corrupt(path, f"invalid JSON: {error}") from error
         except RecursionError as error:  # json gives up on very deep nesting this way
             raise _corrupt(path, "the JSON is nested too deeply") from error
-        data = _check_index_data(raw, path)
+        data, spelling = _check_index_data(raw, path)
         index = cls(data["fields"])
         index.docs = data["docs"]
         index.field_lengths = data["field_lengths"]
         index.postings = data["postings"]
-        index.spelling = SpellingIndex.from_counts(data["spelling"])
+        index.spelling = spelling
         for lengths in index.field_lengths.values():
             index._count_lengths(lengths)
         return index
