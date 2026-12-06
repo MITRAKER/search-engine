@@ -80,6 +80,75 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A CI job that runs both engines on SciFact on every push and fails if any
   quality score moves, and `make bench` and `make scifact`.
 - `LEARNING.md` chapter 5: measuring search quality on SciFact.
+- A search page and its JSON API, `searchengine-web`
+  (`pip install -e ".[web]"`, with FastAPI and uvicorn):
+  - The page shows ranked results with their matching words marked, a
+    category filter with counts, "did you mean", titles completed as you
+    type, why each result got its score (a repeated word once, with how many
+    times it counts), each whole document, and both engines' rankings side
+    by side, each score in the digits Elasticsearch writes. A search is a
+    URL, so it can be shared, and Back and Forward go through earlier
+    searches. It works with the keyboard alone, at phone width, where a
+    word too long for the screen breaks rather than widening the page, and
+    in a dark color scheme.
+  - `GET /api/search`, `/api/autocomplete`, `/api/explain` and
+    `/api/documents?id=`, each over our engine or, with `engine=es`,
+    Elasticsearch, and `/api/health` over every engine, all described at
+    `/api/openapi.json`. Every parameter has limits (a fuzzy query may be
+    256 characters at most, a page number 1,000), and a request that breaks
+    them gets a 422 answer that lists the problems; any other page past the
+    first 1,000 results gets a 400.
+  - `searchengine-web --es` serves Elasticsearch too, at `--es-url` or
+    `$ES_URL`, and fills its index on the first run, as `searchengine` does.
+    `--data` and `--scifact` choose the documents. `--host` and
+    `--allowed-host` take IPv6 addresses too, and a malformed
+    `--allowed-host` wildcard is a usage error. Without the web extra, the
+    command says in one line what to install.
+  - Safe with any document text: the page never inserts it as HTML, a strict
+    Content-Security-Policy stops any script the page did not load itself,
+    and the server answers only requests for its own host names
+    (`--allowed-host` adds one), which stops DNS rebinding. Every answer
+    carries the security headers, even the 500 of a crash. It listens on
+    127.0.0.1 unless told otherwise.
+- Facets, snippets and autocomplete in our engine, the way Elasticsearch
+  gives them, so both engines answer the page alike:
+  - `InvertedIndex.search_page()`: the best hits, how many documents match,
+    and how many of them are in each category. Like a `post_filter`, a
+    category filter narrows the hits and the total but not the counts.
+  - `searchengine.highlight`: a title with its matching words marked, and a
+    snippet of about 160 characters where they are thickest, as plain-text
+    segments, never HTML. A phrase is marked only where it occurs, from its
+    first word to its last, as Elasticsearch marks it, and a match longer
+    than the snippet is shown whole, up to 10,000 characters (a run of
+    overlapping phrases only on our engine). Like Elasticsearch's
+    highlighter, it searches only the words that start in a text's first
+    million UTF-16 code units. `analyzer.term_spans()` says where each
+    searchable word of a text is.
+  - `searchengine.autocomplete.TitleCompleter`: titles that hold every word
+    typed so far, the last one perhaps only begun, as Elasticsearch's
+    `search_as_you_type` field finds them.
+- `ElasticsearchEngine.document()`, which returns one stored document, and
+  the category of each `EsHit`.
+- The search page in a container: a `Dockerfile` that builds the package's
+  wheel and installs it in a second stage, from a Python image pinned by
+  digest, to run as a user without root rights, with a health check.
+  `docker compose --profile web up -d --wait` starts it next to
+  Elasticsearch. Dependabot updates the Python image.
+- Browser tests (`make e2e`) that use the page in Playwright's Chromium as a
+  person would, by typing, clicking and pressing keys, with a hostile
+  document in the index and the Content-Security-Policy enforced. A page
+  that logs an error fails its test.
+- Integration tests that send every API request to both engines on a real
+  Elasticsearch and compare the answers: the same hits, scores, totals,
+  facets, marked words, explained scores (for word queries) and documents,
+  and the same titles to complete a prefix when no more than `k` documents
+  match it (Elasticsearch keeps the first `k` it finds, our engine the `k`
+  shortest).
+- CI jobs for the browser tests and for the Docker image (both engines
+  answer, from a user without root rights), and a step that serves the page,
+  its script, stylesheet and icon from the built wheel. The release workflow
+  runs the browser tests too.
+- `LEARNING.md` chapter 6: a web page and an API over both engines.
 
 ### Changed
 
@@ -117,6 +186,20 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `scripts/make_parity_golden.py` builds its index and queries with
   `searchengine.es_dsl`, the code the engine uses. The recorded scores did
   not change.
+- With a page of results, Elasticsearch now returns only each hit's title
+  and category, not the whole document, and highlights a title whole and
+  any other field as one snippet of about 160 characters, as our engine
+  makes them.
+- Every warning still fails the tests, except one deprecation warning from
+  outside this project: FastAPI 0.165 imports `opentelemetry._logs`, which
+  opentelemetry-api 1.46 deprecated. `pyproject.toml` names it and says when
+  to remove the exception.
+- `InvertedIndex.add()` now also refuses two things the Elasticsearch loader
+  refuses: a field whose name or text holds a lone surrogate (JSON can hold
+  one, but UTF-8 cannot encode it, so no answer holding it could be sent),
+  and a category longer than the 256 characters the category filter takes.
+  So `searchengine`, `searchengine-web` and the Elasticsearch loader refuse
+  such a data file alike.
 
 ### Fixed
 

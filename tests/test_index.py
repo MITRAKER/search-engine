@@ -70,6 +70,22 @@ def test_invalid_documents_are_rejected(doc, error):
         InvertedIndex().add(doc)
 
 
+@pytest.mark.parametrize(
+    ("line", "field"),
+    [
+        ('{"id": "1", "title": "Caf\\ud800 search", "body": "search"}', "title"),
+        ('{"id": "1", "body": "search", "\\udc00": "x"}', "\udc00"),
+    ],
+    ids=["in a value", "in a name"],
+)
+def test_text_that_utf8_cannot_encode_is_refused(line, field):
+    """JSON can hold a lone surrogate, as the escape \\ud800, but UTF-8 cannot
+    encode it: no answer that holds the document's text could be sent."""
+    names_it = re.escape(f"document 1: field {field!r} holds a lone surrogate")
+    with pytest.raises(ValueError, match=names_it):
+        InvertedIndex().add(json.loads(line))
+
+
 def test_indexing_does_not_check_each_token_again(monkeypatch):
     """The analyzer only makes strings short enough for the spelling index,
     so indexing skips the word checks of the public analyzer and spelling

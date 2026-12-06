@@ -12,7 +12,6 @@ from searchengine.datasets import MAX_LINE_BYTES
 from searchengine.es_dsl import (
     ANALYZER,
     MAX_AUTOCOMPLETE,
-    MAX_CATEGORY_LENGTH,
     MAX_PREFIX_LENGTH,
     index_fingerprint,
     index_mappings,
@@ -28,7 +27,7 @@ from searchengine.es_engine import (
     IndexingError,
     default_url,
 )
-from searchengine.index import MAX_QUERY_LENGTH, MAX_QUERY_TERMS
+from searchengine.index import MAX_CATEGORY_LENGTH, MAX_QUERY_LENGTH, MAX_QUERY_TERMS
 from tests.fake_es import FakeElasticsearch, fake_client, not_found, search_response
 
 
@@ -615,6 +614,28 @@ def test_explain_of_a_missing_index_raises():
     fake.explain_result = not_found({"error": {"type": "index_not_found_exception"}})
     with pytest.raises(NotFoundError):
         engine.explain("x", "1")
+
+
+# ---------- whole documents ----------
+
+
+def test_a_stored_document_comes_back_as_text():
+    engine, fake = make_engine(existing=True)
+    fake.stored = {"7": {"title": "Seven", "body": "The seventh.", "year": 2026}}
+    assert engine.document(7) == {"title": "Seven", "body": "The seventh.", "year": "2026"}
+    assert fake.called("get") == [{"index": "test", "id": "7"}]
+
+
+def test_a_missing_document_is_none():
+    engine, _ = make_engine(existing=True)
+    assert engine.document("8") is None
+
+
+def test_a_document_of_a_missing_index_raises():
+    engine, fake = make_engine()
+    fake.fail_with = not_found({"error": {"type": "index_not_found_exception"}, "status": 404})
+    with pytest.raises(NotFoundError):
+        engine.document("1")
 
 
 # ---------- did you mean, autocomplete, analyze ----------

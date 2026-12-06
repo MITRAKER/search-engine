@@ -6,7 +6,7 @@ pass, and how changes get merged and released.
 ## Setup
 
 You need Python 3.11 or newer, and Docker if you work on the Elasticsearch
-parts.
+parts or the container image.
 
 ```bash
 git clone https://github.com/MITRAKER/search-engine.git
@@ -26,12 +26,14 @@ make check   # lint, format, types, JPL rules, tests and hygiene
 make audit   # dependencies with known vulnerabilities
 ```
 
-`make check` uses one Python version and leaves out the integration tests
-and the benchmark. CI also runs the tests on Python 3.11 to 3.14, the
-integration tests and the SciFact benchmark on a real Elasticsearch, builds
-and installs the package, and runs CodeQL and GitHub's dependency review, so
-a pull request can still fail on something `make check` passed. To run the
-checks one at a time:
+`make check` uses one Python version and leaves out the integration tests,
+the browser tests and the benchmark. CI also runs the tests on Python 3.11
+to 3.14, the integration tests and the SciFact benchmark on a real
+Elasticsearch, the browser tests in Chromium, builds and installs the
+package and serves the search page from it, builds the Docker image and
+starts it with Elasticsearch, and runs CodeQL and GitHub's dependency
+review, so a pull request can still fail on something `make check` passed.
+To run the checks one at a time:
 
 | Check | Command | What it catches |
 |---|---|---|
@@ -39,8 +41,9 @@ checks one at a time:
 | Format | `ruff format .` | inconsistent style (it fixes it for you) |
 | Types | `mypy` | type errors, unhandled `None`, wrong arguments |
 | JPL rules | `python scripts/check_jpl.py searchengine scripts tests` | recursion, unbounded loops, long functions, shared state, dynamic code, monkey-patching, attributes found by computed names |
-| Tests | `pytest -m "not integration" --cov --cov-fail-under=95` | broken behavior; coverage must stay at 95% or higher |
-| Integration | `make integration` | the two engines disagreeing on a real Elasticsearch (see below) |
+| Tests | `pytest -m "not integration and not e2e" --cov --cov-fail-under=95` | broken behavior; coverage must stay at 95% or higher |
+| Integration | `make integration` | the two engines disagreeing on a real Elasticsearch, in the library or the web API (see below) |
+| Browser | `make e2e` | the search page failing in a real browser: a script the page's security policy blocks, a failed request, a broken keyboard path (see below) |
 | Benchmark | `make scifact` | search quality on SciFact moving, in either engine (see below) |
 | Hygiene | `make hygiene` | trailing whitespace, broken YAML or JSON, conflict markers, large files, private keys |
 | Audit | `make audit` | dependencies with known vulnerabilities |
@@ -82,7 +85,9 @@ python scripts/make_trec_eval_golden.py    # rewrites tests/data/trec_eval.json
 
 `tests/test_es_integration.py` runs both engines side by side on a real
 Elasticsearch, and checks that they find the same documents with the same
-scores. Without a server these tests are skipped. CI runs them in their own
+scores. `tests/test_web_integration.py` sends every request of the web API
+to both engines and compares the answers, down to the words each one
+marks. Without a server these tests are skipped. CI runs them in their own
 job, with `REQUIRE_ES=1`, which turns a missing server into a failure.
 
 ```bash
@@ -102,6 +107,42 @@ sends, written the way Elasticsearch returns them. If the new version returns
 them differently, the integration tests that compare them fail. Then update
 `index_mappings()` in `searchengine/es_dsl.py`, and the answers recorded in
 `tests/fake_es.py`, to what the new version returns.
+
+### Browser tests
+
+`tests/test_web_e2e.py` uses the search page in Chromium, driven by
+[Playwright](https://playwright.dev/python/), as a person would: it types,
+clicks and presses keys, and checks what the page shows. The browser enforces
+the page's Content-Security-Policy, and a test fails if the page logs an
+error, which is how a blocked script or a failed request shows. The tests
+need the build of Chromium that the pinned `playwright` package drives;
+without it they are skipped. CI runs them in their own job, with
+`REQUIRE_BROWSER=1`, which turns a missing browser into a failure.
+
+```bash
+python -m playwright install chromium   # once, and after Playwright updates
+make e2e                                # REQUIRE_BROWSER=1 pytest -m e2e
+```
+
+`BROWSER_PATH=/path/to/chromium make e2e` uses a Chromium you already have.
+
+### The Docker image
+
+The `Dockerfile` builds the package's wheel, then installs it with its `es`
+and `web` extras in a second stage that runs as a user without root rights.
+Only what `.dockerignore` lets in reaches the build: the package and the
+files that describe it. CI builds the image, starts it with Elasticsearch as
+`make docker` does, and checks that both engines answer.
+
+```bash
+make docker                     # docker compose --profile web up -d --wait --build
+curl "http://localhost:8000/api/search?q=inverted+index&engine=es"
+docker compose --profile web down
+```
+
+Both stages start from the same Python image, pinned by digest, and a test
+checks that the two `FROM` lines match. Dependabot proposes new digests; if
+you change the image by hand, change both lines.
 
 ### The benchmark
 
@@ -156,5 +197,5 @@ Then update the results in `README.md` and in `LEARNING.md` chapter 5.
    ```
 
 The release workflow checks the tag matches the version, runs all the tests
-(the integration tests too, on its own Elasticsearch), builds the package and
-publishes a GitHub Release with the changelog notes.
+(the integration tests too, on its own Elasticsearch, and the browser tests),
+builds the package and publishes a GitHub Release with the changelog notes.
