@@ -14,7 +14,7 @@ here is backed by a test in `tests/`, so when in doubt, read the test.
 | 3 | Engineering like a professional team: CI/CD, quality gates, NASA/JPL rules | ✅ |
 | 4 | The same engine on Elasticsearch | ✅ |
 | 5 | Measuring search quality on SciFact | ✅ |
-| 6 | Web UI and API | planned |
+| 6 | A web page and an API over both engines | ✅ |
 
 ---
 
@@ -1228,3 +1228,384 @@ searchengine-bench --scifact datasets/scifact --split train --queries 100
    score changes. Why does no SciFact score change?
 7. Write a test that both engines return the same top 100 for every SciFact
    claim, and run it in the CI job.
+
+---
+
+## Chapter 6: A web page and an API over both engines
+
+The engines so far answer on the command line. This chapter puts them behind
+a JSON API and a search page, the way a product would: type a query, see
+ranked results with the matching words marked, narrow them by category,
+complete titles as you type, see why each result got its score, and compare
+the two engines side by side.
+
+### What was built
+
+- **Our engine gets what the page needs.** `InvertedIndex.search_page` adds
+  the number of matches and facet counts to the hits, with a category
+  filter that works like Elasticsearch's `post_filter`.
+  `searchengine/highlight.py` marks the matching words and cuts snippets;
+  `searchengine/autocomplete.py` completes titles. Both work as
+  Elasticsearch does, and tests compare them with it.
+- **`searchengine/web/`**: the API (`app.py`, with FastAPI), one interface
+  over both engines (`backends.py`, `es_backend.py`), the command
+  `searchengine-web` (`cli.py`), and the page itself (`static/`: one HTML
+  file, one script, one stylesheet, no framework and no build step).
+- **Tests in four layers** (6.6), up to a real browser.
+- **A Docker image** and a Compose service that runs the page with
+  Elasticsearch (6.7).
+
+`pip install -e ".[web]"` adds FastAPI and uvicorn. The engines themselves
+still need nothing outside the standard library.
+
+### 6.1 The API
+
+FastAPI turns typed Python functions into HTTP endpoints. Each route declares
+its parameters as a Pydantic model, with their types and limits:
+
+```python
+class SearchParams(BaseModel, extra="forbid"):
+    q: str = Field(max_length=MAX_QUERY_LENGTH)
+    engine: Literal["scratch", "es"] = "scratch"
+    page: int = Field(default=1, ge=1, le=MAX_RESULTS)
+    size: int = Field(default=10, ge=1, le=MAX_PAGE_SIZE)
+```
+
+A request that breaks one of these limits gets a **422** answer listing the
+problems, before our code runs. `extra="forbid"` refuses parameters the
+route does not know, so a typo like `rankr=tfidf` is an error, not silently
+ignored. The same types describe the API in OpenAPI form at
+`/api/openapi.json`, and check what each route returns.
+
+A limit can depend on two parameters. On Elasticsearch a fuzzy word can
+cost far more than a plain one: for each fuzzy word, Elasticsearch builds an
+automaton of the words within two edits of it, in each field, and 64 long
+words take it seconds. So with `fuzzy=true` a query may hold at most 256
+characters. A `model_validator` checks that, because it sees all the
+parameters at once. On our engine the limit saves little: a plain query
+makes the same spelling scan, for "did you mean", for each word the index
+does not hold, so 64 such words (about 5 s on SciFact) cost it more than
+any fuzzy query the limit lets through.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/search` | a page of hits (title and snippet as marked segments), the total, facets, "did you mean", the time taken |
+| `GET /api/autocomplete` | titles that complete what was typed |
+| `GET /api/explain` | why one document got its score |
+| `GET /api/documents?id=...` | one whole document. The id goes in the query, because a path cannot carry every id: a browser reads `..` as the folder above |
+| `GET /api/health` | each engine: up or down, and how many documents it holds |
+
+Every endpoint but `/api/health` takes `engine=scratch` or `engine=es`;
+`/api/health` takes no parameter and reports every engine the server runs.
+Errors are mapped to status codes a client can act on: **400** for an
+argument the engine refuses (too many words, say), **503** when
+Elasticsearch cannot be reached, **502** when it answers with an error. The
+details of a 502 or 503 go to the server's log, not to the client: an error
+message can leak internals.
+
+Paging asks the engine for the best `page * size` hits and returns the last
+`size` of them. That is how Elasticsearch's `from` and `size` work too, and
+why both cap how deep you can go (1,000 results here, 10,000 by default in
+Elasticsearch): page 100 costs as much as one page of 1,000. Here a page
+number over 1,000 breaks `page`'s own limit, a **422**; a smaller page that
+still reaches past the first 1,000 results (`page * size` over 1,000) gets
+a **400** from the route.
+
+**One interface, two engines.** `backends.py` defines a `Protocol`, the
+methods the API needs, and each engine gets a class with those methods that
+turns its own results into the same plain dataclasses. The API never asks
+which engine answered. The Elasticsearch backend lives in its own module, so
+a server without Elasticsearch never imports the `elasticsearch` package.
+
+### 6.2 Facets, snippets and autocomplete, from scratch
+
+**Facets.** `search_page` scores every matching document once, counts the
+categories of all of them, and only then applies the category filter. So the
+counts still show what the other categories hold, and the user can switch
+with one click, as with Elasticsearch's `post_filter` (4.3). Equal counts are
+sorted by name in UTF-8 byte order, the order Lucene keeps its terms in, so
+the two engines list facets identically. Both engines refuse a document whose
+category is longer than the filter takes (256 characters): it would be a
+facet that no one could choose.
+
+**Snippets.** A results page shows each hit's title and a short piece of its
+text with the query's words marked. `highlight.py` finds the matches with the
+analyzer, the way the engine matches: the query "run" marks "Running", and a
+stopword is never marked. `term_spans` is the analyzer with character
+offsets and positions kept, so each term knows where its word is. The
+snippet is the window of about 160 characters that holds the most different
+query words (then the most matches), found in one pass with two pointers. It
+starts a little before its first match, for context, and is cut between
+words. Near the end of the text it starts earlier, so that it still holds
+about 160 characters.
+
+A **quoted phrase** marks only where the whole phrase occurs, as one piece
+from its first word to its last, as Elasticsearch marks it: "search engine"
+marks "Search-engines" in "Search-engines search", and not the last word.
+The same positions that let the engine match phrases (2.5) say where a
+phrase occurs: each term at the first one's position plus its offset in the
+query. Occurrences that overlap ("search search" in "search search search")
+merge into one mark; occurrences side by side stay two. A match longer than
+the window, such as a long quoted sentence, is still marked whole: the
+snippet grows to end with it, as Elasticsearch's passage always holds the
+match it starts with. Up to a point: past 10,000 characters the match is
+cut, maybe inside a word. And a run of overlapping occurrences is one
+match here, marked whole, while Elasticsearch marks only the part of it
+inside its passage, which can cut the run at either end. A later
+occurrence that the window's end cuts is not marked at all here;
+Elasticsearch marks it up to the end of its passage.
+
+**Safe by construction.** A snippet is not HTML. It is a list of segments,
+`[{"text": "An ", "match": false}, {"text": "inverted", "match": true}]`, and
+the page builds a `<mark>` element for each match. Elasticsearch's snippets
+arrive as HTML with `<mark>` tags; with `"encoder": "html"` it escapes the
+document's own text first, so `from_marked_html` can split on our tags and
+unescape the rest into the same segments.
+
+**Autocomplete.** `TitleCompleter` keeps an inverted index of title words
+and the same words in sorted order. Every word typed so far must be in the
+title, and the last one may be a prefix: all words that start with "inv" sit
+next to each other in the sorted list, so a binary search (`bisect`) finds
+the first one. Like Elasticsearch's `search_as_you_type` field, it neither
+stems nor drops stopwords: someone typing "the inv" means those words.
+
+### 6.3 Where the two engines differ on the page
+
+Through the API, the engines return the same hits with the same scores, the
+same totals, facets and "did you mean", and mark the same words (but for the
+phrases cut at a snippet's edge, in the table below). The same
+titles complete a prefix when no more than `k` documents match it (`k` is
+how many completions were asked for), though maybe in another order.
+`tests/test_web_integration.py` checks all of it on a live Elasticsearch.
+What differs, by design:
+
+| | From scratch | Elasticsearch |
+|---|---|---|
+| Snippet | the ~160-character window where the query's words are thickest; a run of overlapping phrase occurrences is marked whole, up to 10,000 characters, and a phrase that the window's end cuts is not marked | the best-scoring sentence (its unified highlighter scores passages, which are sentences, with BM25); a phrase is marked only inside the passage, which can cut a run of them at either end and one phrase at its end |
+| Completions | up to `k` titles: the shortest, then in alphabetical order | its first `k` hits by score, each title once, so maybe fewer than `k` titles; a one-word prefix scores every title alike, so they come in index order |
+| Fuzzy search, phrases on several fields | as in 4.4 | as in 4.4 |
+| Explanation | one part per word or phrase: idf, tf and the part's score | Elasticsearch's own explanation tree, as text |
+| TF-IDF | yes | not offered: the page disables it |
+
+In the sample's short texts both snippets hold the same matches. On long
+abstracts they can show different passages of the same document, both with
+the same words marked.
+
+### 6.4 The page
+
+The page is plain HTML, CSS and one JavaScript module: no framework and no
+build step, so what you read in `static/` is what runs.
+
+- **The URL holds the search** (`?q=...&category=...&page=2`).
+  `history.pushState` adds an entry for each new search, so a search can be
+  bookmarked or shared, and Back and Forward move between searches
+  (`popstate`). The search already in the URL, run again, replaces its own
+  entry (`history.replaceState`), and the skip link, which changes only the
+  URL's fragment, does not search again.
+- **Stale answers are dropped.** A new search aborts the one still running
+  (`AbortController`), and so does going back to the start page, so a slow
+  answer cannot overwrite a newer one. A click on a title aborts the
+  document asked for before it in the same way, and so does a new search
+  or a step Back or Forward.
+- **Autocomplete follows the ARIA combobox pattern**: the input has
+  `role="combobox"`, `aria-expanded` and `aria-activedescendant`, the list
+  `role="listbox"`. Arrow keys move through the titles (from the box, Down
+  goes to the first and Up to the last), Enter chooses one, Escape closes
+  the list. `aria-activedescendant` names the title that a screen reader
+  announces, so it goes when the list changes. Requests wait until typing
+  pauses for 120 ms (debouncing). Escape, leaving the box, emptying it, and
+  Back or Forward cancel both that wait and a request on its way, so a late
+  answer cannot open the list again. A title is chosen on `mousedown`,
+  before the input loses focus and closes the list.
+- **Accessible**: real `<button>`s and `<label>`s, a skip link past the
+  header, a status line that screen readers announce (`aria-live`), and the
+  explanation as a table with column headers.
+- **Comfortable anywhere**: one column on a phone. A word too long for its
+  box, such as a chemical name, breaks rather than widening the page or
+  hiding its end (`overflow-wrap: anywhere`). That holds in every place
+  that shows words from the documents, the URL or the query: titles,
+  snippets, categories, ids, the status line, "Did you mean", the
+  suggestions, the comparison, the document's dialog and Elasticsearch's
+  lines in "Why this score?". Our engine's table in "Why this score?"
+  breaks its words only on a phone held upright (480 pixels wide or less),
+  where it also gives its column of words all the room its numbers leave,
+  so a word there breaks only when it cannot fit. On wider screens its
+  words stay whole, and the rare word too long for the card scrolls inside
+  the table's box, which never widens the page. A dark theme follows the
+  system's (`prefers-color-scheme`), and there is no animation for people
+  who ask for less motion (`prefers-reduced-motion`).
+- **Compare the engines**: both rankings side by side, the places where they
+  differ highlighted, and each score in the fewest digits that tell 32-bit
+  floats apart, so equal means bit for bit. The digits are the ones
+  Elasticsearch writes (Java's `Float.toString`): of the decimals that
+  short, the closest to the score, and on an exact tie the one ending in an
+  even digit, so 2.00390625 is written 2.0039062, not 2.0039063.
+
+### 6.5 Security: a page that shows text nobody checked
+
+A search page shows text from documents, and any document may hold
+`<script>`. The defenses, from the inside out:
+
+1. **No text ever becomes HTML.** The script puts text into the page with
+   `textContent` and `createTextNode`, never `innerHTML`. A document's
+   `<img src=x onerror=...>` is shown as those characters. A test reads the
+   script and fails if it uses one of the usual ways to turn a string into
+   markup: setting or adding to `innerHTML` or `outerHTML` (`=` or `+=`),
+   `insertAdjacentHTML`, `document.write`, `createContextualFragment`,
+   `setHTMLUnsafe`, `parseHTMLUnsafe`, `DOMParser`, or an iframe's `srcdoc`.
+   Browser tests search for a document with markup in its title, text,
+   category and id, and check that none of it became an element, wherever
+   the page shows it: in the suggestions, the results (a phrase marked in a
+   title holds markup too), the categories, the status line, the comparison
+   and the document's dialog. They check the page itself, so they also catch
+   a way the script check cannot see, such as `el["innerHTML"] = text`.
+2. **A strict Content-Security-Policy**: `script-src 'self'` and no
+   `'unsafe-inline'`, so even injected markup could not run a script; the
+   browser refuses it. Scripts, styles and images come only from this server,
+   and `frame-ancestors 'none'` stops other sites from framing the page
+   (clickjacking).
+3. **Allowed host names.** A server on `localhost` is not safe from the web:
+   with **DNS rebinding**, a page on `evil.example` points its own name at
+   127.0.0.1 and then reads your server as if it were its own origin. The
+   server answers only requests whose `Host` header names it
+   (`TrustedHostMiddleware`): by default `localhost`, `127.0.0.1` and the
+   address given to `--host`, unless that address means every interface
+   (`0.0.0.0` or `::`, as in the container); `--allowed-host` adds more.
+   An IPv6 address is allowed as a browser writes it, in brackets: `[::1]`.
+   A rebound request still says `evil.example`, and gets a 400.
+4. **Listening on 127.0.0.1** by default, so other machines cannot reach it
+   unless you choose `--host`.
+5. **Other headers**: `X-Content-Type-Options: nosniff` (a file is only ever
+   what its type says), `Referrer-Policy: no-referrer`, a
+   `Permissions-Policy` that turns off camera, microphone and location, and
+   `Cache-Control: no-store` on the API. Every answer carries them, even the
+   500 of a crash. That needs care: Starlette always puts the middleware
+   that turns an exception into a 500 outside any middleware you add, so
+   `app.py` wraps the whole stack that Starlette builds instead.
+
+There is no CORS header, so other sites' scripts cannot read the API's
+answers. The interactive `/docs` page is turned off: it loads scripts from a
+CDN and runs inline scripts, which the policy forbids.
+
+### 6.6 Testing a web app, layer by layer
+
+1. **Pure parts** (`test_highlight.py`, `test_autocomplete.py`,
+   `test_facets.py`): snippets, marks, completions and facets, with
+   Hypothesis checking that a snippet is always a piece of the text and marks
+   only query words.
+2. **The API in process** (`test_web.py`, `test_web_cli.py`): FastAPI's
+   `TestClient` sends requests to the app without a server or a network;
+   Elasticsearch is the fake from 4.5. `searchengine-web` is tested by
+   replacing `uvicorn.run` with a stand-in that records the app.
+3. **Both engines on a live Elasticsearch** (`test_web_integration.py`):
+   every request goes to both engines, and the answers must agree. Texts
+   built to be tricky (phrases across punctuation, side by side,
+   overlapping, with a stopword inside, longer than a snippet, with
+   characters HTML would read) must be marked by our engine exactly as
+   Elasticsearch marks them, piece for piece. That is how the phrase marking of 6.2 was found and fixed: our
+   engine used to mark every word of a phrase wherever it occurred.
+4. **A real browser** (`test_web_e2e.py`, marked `e2e`): a real server runs
+   in a thread, and Playwright drives Chromium through the page as a person
+   would: typing, pressing keys, clicking, going back. The browser enforces
+   the Content-Security-Policy, and any error the page logs fails the test.
+   One test injects a script and checks that the policy stops it; another
+   loads a document full of markup and checks that none of it becomes
+   markup.
+
+Browser tests have a reputation for flakiness. Playwright's `expect` waits,
+up to a timeout, until what it checks is true, so a test never sleeps a
+fixed time and never races the page. CI runs them with `REQUIRE_BROWSER=1`,
+so a missing browser fails the job instead of skipping the tests.
+
+**A warning we cannot fix.** Any warning fails the tests (JPL rule 10). But
+FastAPI 0.165 imports a module that opentelemetry-api 1.46 deprecated, so
+importing FastAPI warns, and no change of ours can stop it. Turning warnings
+off would hide the next real one. Instead, `pyproject.toml` ignores exactly
+that one message, says why, and says when to remove the line: once FastAPI
+imports the new name. Every other warning still fails.
+
+### 6.7 Shipping it: Docker
+
+```bash
+docker compose --profile web up -d --wait    # the page and Elasticsearch: http://localhost:8000
+```
+
+The `Dockerfile` follows the usual rules for a production image:
+
+- **Two stages**: one builds the wheel, the other installs only the wheel
+  and what the server needs. No compiler, sources or build tools end up in
+  the image.
+- **A pinned base image**: `python:3.13-slim@sha256:...`. A tag like
+  `3.13-slim` moves; a digest names exactly one image. Dependabot proposes
+  updates, and CI tests them like any other change.
+- **No root**: the server runs as user `app`, so a hole in it is not root on
+  the container.
+- **A health check** that asks `/api/health`, so Docker, and Compose's
+  `--wait`, know when the server is really up.
+- **A small build context**: `.dockerignore` lets in only what the image
+  needs, so datasets, virtual environments and secrets never reach it.
+
+Inside a container, the server listens on every interface (`--host
+0.0.0.0`): the port is only reachable where Docker publishes it, and Compose
+publishes it on 127.0.0.1. The `web` service has a **profile**, so a plain
+`docker compose up` still starts Elasticsearch alone, for the tests.
+
+CI builds the image, starts it with Elasticsearch, and checks that the page
+and both engines answer, and that the server does not run as root. It also
+installs the built wheel in a clean environment and serves the page from it,
+fetching each of its files, which proves the HTML, script, stylesheet and
+icon are inside the package.
+
+### Try it
+
+```bash
+pip install -e ".[web,es]"
+searchengine-web                          # our engine: http://127.0.0.1:8000
+docker compose up -d --wait
+searchengine-web --es                     # both engines; try "Compare the engines"
+curl "http://127.0.0.1:8000/api/search?q=inverted+index&engine=es"
+curl -H "Host: evil.example" http://127.0.0.1:8000/api/health   # 400: not this server's name
+python -m playwright install chromium     # once
+make e2e                                  # the page in a real browser
+```
+
+### Interview questions you can now answer
+
+- *How do you stop XSS on a page that shows user content?* Never build HTML
+  from it: set text with `textContent`, or escape it on the server if you
+  must send HTML. Then add a Content-Security-Policy without
+  `'unsafe-inline'`, so a mistake cannot run a script.
+- *What is DNS rebinding, and why does a server on localhost care?* A page
+  makes its own domain resolve to 127.0.0.1, and the browser lets it read
+  that address as its own origin. Checking the `Host` header stops it.
+- *Why does deep paging get slow?* Page n of size s needs the best n * s
+  results, ranked. Elasticsearch caps it at 10,000 by default; for deeper
+  scrolling it offers `search_after`, which continues from the last hit's
+  sort values.
+- *Why a post_filter for facets?* So the counts show every category, not
+  only the chosen one, and the user can switch without another search.
+- *How do you test a web app?* In layers: pure functions, the API in process
+  with a fake backend, the API against the real backend, and a few journeys
+  in a real browser. Most tests at the bottom, few at the top: the test
+  pyramid.
+- *Why pin a Docker base image by digest?* A tag can move to a new image at
+  any time; a digest names exactly one, so the same build gives the same
+  image. A bot proposes updates, and CI tests them.
+
+### Exercises
+
+1. Add a "sort by" option (relevance, or title A to Z) to the API and the
+   page. What does a sort by title do to the meaning of the score?
+2. Make the from-scratch snippet pick the best sentence, as Elasticsearch
+   does. Do the two engines now show the same snippets on SciFact?
+3. Add `search_after` paging to the Elasticsearch backend, and a "more
+   results" button that uses it.
+4. Change `script-src 'self'` to `script-src 'self' 'unsafe-inline'`,
+   inject a script as `test_the_policy_stops_an_injected_inline_script`
+   does, and watch it run. (Removing `script-src` alone runs nothing:
+   scripts then fall back to `default-src 'none'`, which also blocks the
+   page's own script.) Put the policy back.
+5. Add a test that the page has no accessibility violations, with axe-core
+   injected through Playwright.
+6. Measure the API's latency under load with 20 concurrent clients. Where
+   does the time go: the engine, JSON, or the network?

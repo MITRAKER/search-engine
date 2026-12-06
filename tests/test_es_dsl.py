@@ -15,10 +15,8 @@ from searchengine.analyzer import MAX_TOKEN_LENGTH
 from searchengine.es_dsl import (
     ANALYZER,
     BEST_FIELDS_TIE_BREAKER,
-    FACET_FIELD,
     HIGHLIGHT_MAX_OFFSET,
     HIGHLIGHT_TAGS,
-    MAX_CATEGORY_LENGTH,
     MAX_EXPLAIN_LINES,
     MAX_PREFIX_LENGTH,
     MAX_SETTING_GROUPS,
@@ -40,7 +38,14 @@ from searchengine.es_dsl import (
     index_mappings,
     index_settings,
 )
-from searchengine.index import MAX_FIELDS, MAX_QUERY_LENGTH, MAX_QUERY_TERMS, MAX_RESULTS
+from searchengine.index import (
+    FACET_FIELD,
+    MAX_CATEGORY_LENGTH,
+    MAX_FIELDS,
+    MAX_QUERY_LENGTH,
+    MAX_QUERY_TERMS,
+    MAX_RESULTS,
+)
 from tests.fake_es import engine_mappings, engine_settings
 
 WEIGHTS = {"title": 3.0, "body": 1.0}

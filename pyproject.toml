@@ -31,12 +31,16 @@ dependencies = []
 [project.optional-dependencies]
 # The Elasticsearch engine (milestone 3): pip install -e ".[es]"
 es = ["elasticsearch>=9.0,<10"]
+# The web page and its JSON API (milestone 5): pip install -e ".[web]"
+web = ["fastapi>=0.165", "uvicorn>=0.55"]
 dev = [
-    "searchengine-from-scratch[es]",
+    "searchengine-from-scratch[es,web]",
     "coverage[toml]>=7.10",
+    "httpx2>=2.16",  # for FastAPI's TestClient
     "hypothesis>=6.140",
     "mypy>=2.0",
     "pip-audit>=2.9",
+    "playwright>=1.65",  # the web page's tests in a real browser
     "pre-commit>=4.3",
     "pytest>=9.0",
     "pytest-cov>=7.0",
@@ -46,6 +50,7 @@ dev = [
 [project.scripts]
 searchengine = "searchengine.cli:main"
 searchengine-bench = "searchengine.benchmark:main"
+searchengine-web = "searchengine.web_entry:main"
 
 [project.urls]
 Homepage = "https://github.com/MITRAKER/search-engine"
@@ -104,6 +109,8 @@ max-statements = 40
 [tool.ruff.lint.per-file-ignores]
 "searchengine/cli.py" = ["T201"]  # a CLI prints on purpose
 "searchengine/benchmark.py" = ["T201"]  # so does the benchmark's
+"searchengine/web/cli.py" = ["T201"]  # and the web server's
+"searchengine/web_entry.py" = ["T201"]  # and its entry point's
 "scripts/*.py" = ["T201"]
 "tests/*.py" = ["ARG", "PLR0913", "S"]
 
@@ -134,8 +141,17 @@ minversion = "9.0"
 testpaths = ["tests"]
 addopts = ["-ra", "--strict-markers", "--strict-config"]
 # JPL rule 10: zero warnings. Any warning fails the test run.
-filterwarnings = ["error"]
-markers = ["integration: needs a running Elasticsearch (set ES_URL)"]
+filterwarnings = [
+    "error",
+    # The one exception, from outside this project: FastAPI 0.165.1 imports
+    # opentelemetry._logs, which opentelemetry-api 1.46 deprecated in favor of
+    # opentelemetry.logs. Remove this line once FastAPI imports the new name.
+    "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
+]
+markers = [
+    "integration: needs a running Elasticsearch (set ES_URL)",
+    "e2e: drives the web page in a real browser (needs Playwright's Chromium)",
+]
 
 # ------------------------------------------------------------ coverage ----
 [tool.coverage.run]
