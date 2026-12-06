@@ -3,8 +3,9 @@
 FastAPI turns typed Python functions into an HTTP API. Each parameter of a
 route is read from the URL and checked against its type and limits; a
 request that breaks them gets a 422 answer that lists the problems, before
-our code runs. (The search route itself refuses a page past the first
-MAX_RESULTS results, which depends on both page and size, with a 400.)
+our code runs. (A page number within its limit can still reach past the
+first MAX_RESULTS results, with a large size: the search route itself
+refuses that, with a 400.)
 What a route returns is checked against its declared type and sent as
 JSON. The same types describe the API in OpenAPI form, at
 /api/openapi.json.

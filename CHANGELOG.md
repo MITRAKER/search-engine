@@ -95,9 +95,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     `/api/documents?id=`, each over our engine or, with `engine=es`,
     Elasticsearch, and `/api/health` over every engine, all described at
     `/api/openapi.json`. Every parameter has limits (a fuzzy query may be
-    256 characters at most), and a request that breaks them gets a 422
-    answer that lists the problems; a request for a page past the first
-    1,000 results gets a 400.
+    256 characters at most, a page number 1,000), and a request that breaks
+    them gets a 422 answer that lists the problems; any other page past the
+    first 1,000 results gets a 400.
   - `searchengine-web --es` serves Elasticsearch too, at `--es-url` or
     `$ES_URL`, and fills its index on the first run, as `searchengine` does.
     `--data` and `--scifact` choose the documents. `--host` and

@@ -241,14 +241,18 @@ def snippet(
 
     The snippet starts a little before its first match, for context, or
     earlier near the end of the text, so that it is not cut short there.
-    That first match is shown whole, as Elasticsearch shows a long phrase
+    It is cut between words where it can be, and an ellipsis shows where
+    text was left out. A text without a match gives its opening, like
+    Elasticsearch's ``no_match_size``.
+
+    The first match is shown whole, as Elasticsearch shows a long phrase
     or word: a match longer than the snippet ends it, and makes it longer
     than ``length``, up to MAX_SNIPPET_LENGTH characters, where the match
     is cut, maybe inside a word. A run of overlapping phrases is one match
-    here; Elasticsearch shows only about ``length`` characters of it.
-    Otherwise the snippet is cut between words, and an ellipsis shows
-    where text was left out. A text without a match gives its opening, like
-    Elasticsearch's ``no_match_size``.
+    here; Elasticsearch shows only the part inside its passage, which can
+    cut it at either end. Any other match is marked only if the snippet
+    holds all of it: a phrase that the snippet's end cuts is not marked,
+    where Elasticsearch marks it up to the end of its passage.
     """
     _check(text, terms)
     if isinstance(length, bool) or not isinstance(length, int):

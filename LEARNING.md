@@ -1306,8 +1306,10 @@ message can leak internals.
 Paging asks the engine for the best `page * size` hits and returns the last
 `size` of them. That is how Elasticsearch's `from` and `size` work too, and
 why both cap how deep you can go (1,000 results here, 10,000 by default in
-Elasticsearch; a request for a page past them gets a **400**): page 100
-costs as much as one page of 1,000.
+Elasticsearch): page 100 costs as much as one page of 1,000. Here a page
+number over 1,000 breaks `page`'s own limit, a **422**; a smaller page that
+still reaches past the first 1,000 results (`page * size` over 1,000) gets
+a **400** from the route.
 
 **One interface, two engines.** `backends.py` defines a `Protocol`, the
 methods the API needs, and each engine gets a class with those methods that
@@ -1348,8 +1350,10 @@ the window, such as a long quoted sentence, is still marked whole: the
 snippet grows to end with it, as Elasticsearch's passage always holds the
 match it starts with. Up to a point: past 10,000 characters the match is
 cut, maybe inside a word. And a run of overlapping occurrences is one
-match here, marked whole; Elasticsearch marks such a run only up to the
-end of its passage, about 160 characters in.
+match here, marked whole, while Elasticsearch marks only the part of it
+inside its passage, which can cut the run at either end. A later
+occurrence that the window's end cuts is not marked at all here;
+Elasticsearch marks it up to the end of its passage.
 
 **Safe by construction.** A snippet is not HTML. It is a list of segments,
 `[{"text": "An ", "match": false}, {"text": "inverted", "match": true}]`, and
@@ -1368,7 +1372,8 @@ stems nor drops stopwords: someone typing "the inv" means those words.
 ### 6.3 Where the two engines differ on the page
 
 Through the API, the engines return the same hits with the same scores, the
-same totals, facets and "did you mean", and mark the same words. The same
+same totals, facets and "did you mean", and mark the same words (but for the
+phrases cut at a snippet's edge, in the table below). The same
 titles complete a prefix when no more than `k` documents match it (`k` is
 how many completions were asked for), though maybe in another order.
 `tests/test_web_integration.py` checks all of it on a live Elasticsearch.
@@ -1376,7 +1381,7 @@ What differs, by design:
 
 | | From scratch | Elasticsearch |
 |---|---|---|
-| Snippet | the ~160-character window where the query's words are thickest; a run of overlapping phrase occurrences is marked whole, up to 10,000 characters | the best-scoring sentence (its unified highlighter scores passages, which are sentences, with BM25); such a run only to the passage's end |
+| Snippet | the ~160-character window where the query's words are thickest; a run of overlapping phrase occurrences is marked whole, up to 10,000 characters, and a phrase that the window's end cuts is not marked | the best-scoring sentence (its unified highlighter scores passages, which are sentences, with BM25); a phrase is marked only inside the passage, which can cut a run of them at either end and one phrase at its end |
 | Completions | up to `k` titles: the shortest, then in alphabetical order | its first `k` hits by score, each title once, so maybe fewer than `k` titles; a one-word prefix scores every title alike, so they come in index order |
 | Fuzzy search, phrases on several fields | as in 4.4 | as in 4.4 |
 | Explanation | one part per word or phrase: idf, tf and the part's score | Elasticsearch's own explanation tree, as text |
