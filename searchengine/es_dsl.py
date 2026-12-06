@@ -22,15 +22,19 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, Literal, TypeAlias
 
 from .analyzer import ENGLISH_STOPWORDS, MAX_TOKEN_LENGTH, Token, analyze_tokens, is_searchable
+from .highlight import SNIPPET_LENGTH
 from .index import (
     DEFAULT_FIELDS,
+    FACET_FIELD,
+    MAX_FACETS,
     MAX_QUERY_LENGTH,
     MAX_QUERY_TERMS,
     MAX_RESULTS,
     SearchOptions,
+    check_category,
     check_field_names,
     check_options,
     split_phrase,
@@ -42,13 +46,10 @@ ANALYZER: Final = "scratch_english"  # the same steps as analyzer.py
 WORDS_ANALYZER: Final = "scratch_words"  # the same, without stemming: real words, for spelling
 PLAIN_ANALYZER: Final = "plain"  # keeps every word: for autocomplete
 SPELLING_FIELD: Final = "spelling"
-FACET_FIELD: Final = "category"
 RESERVED_FIELDS: Final = frozenset({"id", SPELLING_FIELD, FACET_FIELD})
 # The tokenizer splits on this Java regex: runs of anything that is not a
 # letter (\p{L}), a combining mark (\p{M}) or a digit (\p{N}), in any script.
 WORD_SEPARATORS: Final = r"[^\p{L}\p{M}\p{N}]+"
-MAX_FACETS: Final = 50
-MAX_CATEGORY_LENGTH: Final = 256  # characters
 MAX_EXPLAIN_LINES: Final = 200
 MAX_PREFIX_LENGTH: Final = 256  # characters, for autocomplete
 MAX_AUTOCOMPLETE: Final = 20  # titles, at most, for one prefix
@@ -58,6 +59,8 @@ HIGHLIGHT_TAGS: Final = ("<mark>", "</mark>")
 # lower limit: then it highlights only the start of a longer field.
 HIGHLIGHT_MAX_OFFSET: Final = 999_999
 MAX_SETTING_GROUPS: Final = 100  # nested groups in index settings; index_settings() makes 14
+# BEIR's Elasticsearch baseline: best_fields, with half the score of the other fields.
+BEST_FIELDS_TIE_BREAKER: Final = 0.5
 _FIELD_NAME: Final = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 
@@ -208,10 +211,20 @@ def index_fingerprint(settings: Mapping[str, Any], mappings: Mapping[str, Any]) 
 # ---------- queries ----------
 
 
-def build_query(query: str, options: SearchOptions, weights: Mapping[str, float]) -> dict[str, Any]:
+QueryType: TypeAlias = Literal["combined_fields", "best_fields"]
+
+
+def build_query(
+    query: str,
+    options: SearchOptions,
+    weights: Mapping[str, float],
+    query_type: QueryType = "combined_fields",
+) -> dict[str, Any]:
     """Translate a query and its options into Elasticsearch's query DSL.
 
-    * words      -> ``combined_fields``: BM25F, the same scores as our engine
+    * words      -> ``combined_fields``: BM25F, the same scores as our engine.
+      With ``query_type="best_fields"``, a field-centric ``multi_match``
+      instead: each field scored on its own (for comparison, in benchmarks)
     * "a phrase" -> ``multi_match`` of type ``phrase``: on one field, the same
       score as ours; on several, the best field's score
     * fuzzy      -> one fuzzy ``multi_match`` per word, joined by ``bool``
@@ -219,6 +232,8 @@ def build_query(query: str, options: SearchOptions, weights: Mapping[str, float]
     ``weights`` must already be checked (``index.resolve_field_weights``).
     """
     check_options(options)
+    if query_type not in ("combined_fields", "best_fields"):
+        raise ValueError("query_type must be combined_fields or best_fields")
     if options.ranker != "bm25":
         raise ValueError("the Elasticsearch engine ranks with BM25 only")
     if not options.lucene_norms:
@@ -238,6 +253,16 @@ def build_query(query: str, options: SearchOptions, weights: Mapping[str, float]
         return {"multi_match": {"query": text, "type": "phrase", "fields": fields}}
     if options.fuzzy:
         return _fuzzy_query(tokens, fields, options.mode)
+    if query_type == "best_fields":
+        return {
+            "multi_match": {
+                "query": text,
+                "type": "best_fields",
+                "fields": fields,
+                "operator": options.mode,  # "and": every word in the SAME field
+                "tie_breaker": BEST_FIELDS_TIE_BREAKER,
+            }
+        }
     return {"combined_fields": {"query": text, "fields": fields, "operator": options.mode}}
 
 
@@ -255,6 +280,33 @@ def _fuzzy_query(tokens: list[Token], fields: list[str], mode: str) -> dict[str,
     return {"bool": {"must" if mode == "and" else "should": words}}
 
 
+def _ranked(query: Mapping[str, Any], k: int) -> dict[str, Any]:
+    """The query, how many results, and their order: by score, then by id.
+
+    Elasticsearch returns equal scores in index order; ``InvertedIndex``
+    sorts them by id, and so do we.
+    """
+    if not isinstance(query, Mapping):
+        raise TypeError("query must be a query DSL mapping")
+    if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= MAX_RESULTS:
+        raise ValueError(f"k must be an int between 1 and {MAX_RESULTS}")
+    return {"query": dict(query), "size": k, "sort": [{"_score": "desc"}, {"id": "asc"}]}
+
+
+def _highlight_field(name: str) -> dict[str, Any]:
+    """How one field is highlighted: a title whole, any other text as one snippet."""
+    if name == "title":
+        return {"number_of_fragments": 0}  # the whole field, its matches marked
+    # The best passage of about SNIPPET_LENGTH characters, or the field's
+    # opening when nothing in it matches, as highlight.snippet makes them.
+    return {
+        "fragment_size": SNIPPET_LENGTH,
+        "number_of_fragments": 1,
+        "order": "score",
+        "no_match_size": SNIPPET_LENGTH,
+    }
+
+
 def build_search_body(
     query: Mapping[str, Any], k: int, fields: Iterable[str], category: str | None
 ) -> dict[str, Any]:
@@ -265,29 +317,32 @@ def build_search_body(
     and a user can switch to another category without searching again.
     Results with the same score are sorted by id, as ``InvertedIndex`` does.
     """
-    if not isinstance(query, Mapping):
-        raise TypeError("query must be a query DSL mapping")
-    if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= MAX_RESULTS:
-        raise ValueError(f"k must be an int between 1 and {MAX_RESULTS}")
-    body: dict[str, Any] = {
-        "query": dict(query),
-        "size": k,
-        "sort": [{"_score": "desc"}, {"id": "asc"}],
+    body = _ranked(query, k) | {
+        # Only what a results page shows: a document may be megabytes long.
+        "_source": {"includes": ["title", FACET_FIELD]},
         "aggs": {"facets": {"terms": {"field": FACET_FIELD, "size": MAX_FACETS}}},
         "highlight": {
             "encoder": "html",  # escape the document text, so snippets are safe in a page
             "pre_tags": [HIGHLIGHT_TAGS[0]],
             "post_tags": [HIGHLIGHT_TAGS[1]],
             "max_analyzed_offset": HIGHLIGHT_MAX_OFFSET,
-            "fields": {name: {} for name in check_field_names(fields)},
+            "fields": {name: _highlight_field(name) for name in check_field_names(fields)},
         },
         "track_total_hits": True,  # an exact count, not "10,000 or more"
     }
+    check_category(category)
     if category is not None:
-        if not isinstance(category, str) or not 0 < len(category) <= MAX_CATEGORY_LENGTH:
-            raise ValueError(f"category must be a str of 1 to {MAX_CATEGORY_LENGTH} characters")
         body["post_filter"] = {"term": {FACET_FIELD: category}}
     return body
+
+
+def build_rank_body(query: Mapping[str, Any], k: int) -> dict[str, Any]:
+    """A lean request that only ranks: ids and scores, for benchmarks.
+
+    No document text, snippets, facets or exact count: each costs time, and
+    a benchmark of ranking should time the ranking alone.
+    """
+    return _ranked(query, k) | {"source": False, "track_total_hits": False}
 
 
 def autocomplete_query(prefix: str) -> dict[str, Any]:

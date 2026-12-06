@@ -12,8 +12,6 @@ from __future__ import annotations
 import json
 import os
 import random
-import urllib.error
-import urllib.request
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 
@@ -21,13 +19,15 @@ import pytest
 from elasticsearch import Elasticsearch
 
 from searchengine import Hit, InvertedIndex, SearchOptions, analyze_tokens
+from searchengine.benchmark import ES_SYSTEMS, SCRATCH_SYSTEMS, load_collection, run_benchmark
 from searchengine.cli import main
 from searchengine.datasets import load_jsonl
 from searchengine.es_dsl import ANALYZER, flat_settings
-from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError, default_url
+from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError
 from searchengine.index import MAX_RESULTS
 from searchengine.scoring import float32
 from tests.fake_es import BAD_LINES, GOOD_LINE, engine_mappings, engine_settings
+from tests.live_es import live_client
 
 pytestmark = pytest.mark.integration
 
@@ -51,25 +51,9 @@ SUGGEST = ["analyzer", "ranked", "indexed", "tokenizes", "lucen", "elastisearch 
 TOLERANCE = 1e-6
 
 
-def _reachable(url: str) -> bool:
-    if not url.startswith(("http://", "https://")):
-        return False
-    try:
-        with urllib.request.urlopen(url, timeout=5):  # the scheme is checked above
-            return True
-    except (urllib.error.URLError, OSError):
-        return False
-
-
 @pytest.fixture(scope="module")
 def client() -> Iterator[Elasticsearch]:
-    url = default_url()
-    if not _reachable(url):
-        message = f"no Elasticsearch at {url} (start it: docker compose up -d --wait)"
-        if os.environ.get("REQUIRE_ES") == "1":
-            pytest.fail(message)
-        pytest.skip(message)
-    es = Elasticsearch(url)
+    es = live_client()
     yield es
     es.close()
 
@@ -544,3 +528,44 @@ def test_duplicate_ids_are_errors_not_overwrites(scratch_index):
     with pytest.raises(IndexingError, match="1 of 1 documents failed"):
         scratch_index.index_documents([{"id": "1", "title": "second", "body": "x"}])
     assert scratch_index.search("first").total == 1
+
+
+# ---------- ranking only, for the benchmark ----------
+
+
+@pytest.mark.parametrize("query", WORDS + QUERIES)
+def test_rank_returns_what_search_and_our_engine_return(engines, query):
+    scratch, es = engines
+    ranking = es.rank(query, k=10)
+    hits = es.search(query, k=10).hits
+    assert (ranking.doc_ids, ranking.scores) == ([h.doc_id for h in hits], [h.score for h in hits])
+    ours = scratch.search(query, k=10)
+    assert ranking.doc_ids == [hit.doc_id for hit in ours]  # the same order, ties included
+    assert ranking.scores == pytest.approx([hit.score for hit in ours], rel=TOLERANCE)
+
+
+def test_best_fields_scores_each_field_on_its_own(engines):
+    _, es = engines
+    combined = es.rank("inverted index", k=5)
+    best = es.rank("inverted index", k=5, query_type="best_fields")
+    assert best.doc_ids
+    assert best.scores != combined.scores  # not BM25F: another formula
+
+
+def test_the_benchmark_gives_both_engines_the_same_quality(client):
+    systems = (SCRATCH_SYSTEMS[0], ES_SYSTEMS[0])  # BM25F with the title weighted 3, twice
+    es = ElasticsearchEngine(client, index=f"test-bench-{os.getpid()}")
+    report = run_benchmark(load_collection(None), systems, es=es, trials=100)
+    scratch_result, es_result = report.results
+    assert es_result.evaluation == scratch_result.evaluation  # query by query
+    assert es_result.p_value == 1.0  # no difference at all
+    assert report.environment["elasticsearch"] == GOLDEN["elasticsearch"]
+    assert not client.indices.exists(index=es.index)  # deleted afterwards
+
+
+def test_the_benchmark_refuses_an_index_that_already_exists(engines):
+    _, es = engines
+    taken = ElasticsearchEngine(es.client, index=es.index)
+    with pytest.raises(ValueError, match="already exists"):
+        run_benchmark(load_collection(None), ES_SYSTEMS, es=taken)
+    assert es.count() == 25  # untouched
