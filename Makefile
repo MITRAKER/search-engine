@@ -24,7 +24,7 @@ test:  ## run the tests with coverage (not the integration or browser tests)
 	pytest -m "not integration and not e2e" --cov --cov-fail-under=95
 
 integration:  ## both engines on a live Elasticsearch (first: docker compose up -d --wait)
-	REQUIRE_ES=1 pytest -m integration
+	ES_URL=$${ES_URL:-http://localhost:9200} REQUIRE_ES=1 pytest -m integration
 
 e2e:  ## the search page in a real browser (first: python -m playwright install chromium)
 	REQUIRE_BROWSER=1 pytest -m e2e

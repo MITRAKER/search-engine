@@ -12,6 +12,7 @@ import pytest
 
 from searchengine import ENGLISH_STOPWORDS, SearchOptions
 from searchengine.analyzer import MAX_TOKEN_LENGTH
+from searchengine.elasticsearch import index_definition
 from searchengine.es_dsl import (
     ANALYZER,
     BEST_FIELDS_TIE_BREAKER,
@@ -68,6 +69,46 @@ def test_the_analyzer_has_the_same_steps_as_ours():
     filters = analysis["filter"]
     assert filters["max_token_length"] == {"type": "length", "max": MAX_TOKEN_LENGTH}
     assert filters["lucene_english_stop"]["stopwords"] == sorted(ENGLISH_STOPWORDS)
+
+
+def resolved(analysis: dict[str, Any], analyzer: str) -> dict[str, Any]:
+    """An analyzer's definition, with each step's definition in place of its
+    name. A built-in step, such as lowercase, stays a name."""
+    definition = dict(analysis["analyzer"][analyzer])
+    tokenizer = definition["tokenizer"]
+    definition["tokenizer"] = analysis.get("tokenizer", {}).get(tokenizer, tokenizer)
+    for kind in ("char_filter", "filter"):
+        defined = analysis.get(kind, {})
+        definition[kind] = [defined.get(step, step) for step in definition.get(kind, [])]
+    return definition
+
+
+def scored_as(field: dict[str, Any]) -> dict[str, Any]:
+    """A text field's mapping, less what does not change its BM25 scores:
+    the analyzer's name (compared by its steps instead), copy_to, and the
+    subfields. What is left, such as norms, similarity, search_analyzer or
+    index_options, must be the same in both definitions."""
+    return {
+        key: value for key, value in field.items() if key not in ("analyzer", "copy_to", "fields")
+    }
+
+
+def test_the_lighter_backend_makes_an_index_that_scores_alike():
+    """searchengine.elasticsearch keeps its own copy of the index definition
+    (see CONTRIBUTING.md). Its analyzer, under another name, must have the
+    same steps, and its title and body must be mapped alike. It sets no
+    BM25 parameters, so it gets Elasticsearch's defaults, k1 = 1.2 and
+    b = 0.75, which must stay es_dsl's too."""
+    lighter = index_definition()
+    settings, fields = lighter["settings"], lighter["mappings"]["properties"]
+    ours = index_mappings()["properties"]
+    for name in ("title", "body"):
+        steps = resolved(settings["analysis"], fields[name]["analyzer"])
+        assert steps == resolved(analysis_settings(), ours[name]["analyzer"])
+        assert scored_as(fields[name]) == scored_as(ours[name])
+    assert set(settings) == {"number_of_shards", "number_of_replicas", "analysis"}
+    assert index_settings()["similarity"]["default"] == {"type": "BM25", "k1": 1.2, "b": 0.75}
+    assert settings["number_of_shards"] == index_settings()["number_of_shards"] == 1
 
 
 def test_spelling_and_autocomplete_analyzers_skip_steps():

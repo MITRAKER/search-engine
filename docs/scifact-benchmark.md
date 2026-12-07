@@ -1,9 +1,12 @@
 # SciFact: the first benchmark run
 
-The project's benchmark is `searchengine-bench`, and its recorded run is in
-[benchmarks/scifact.md](../benchmarks/scifact.md). This page keeps the first
-run, made on another machine with an earlier, smaller benchmark script. It is
-the run shown in the [demo video](search-engine-demo.mp4).
+`scripts/benchmark_scifact.py` compares the two engines on BEIR's SciFact:
+nDCG@10, Recall@10, and the median and 95th percentile of the query times.
+This page is its first run, made on a Windows laptop, and the run shown in
+the [demo video](search-engine-demo.mp4). `searchengine-bench` measures the
+same things and more (MRR, MAP, Recall@100, a significance test, five
+systems), and its recorded run is in
+[benchmarks/scifact.md](../benchmarks/scifact.md).
 
 Both engines reached **0.6860 nDCG@10** and **0.8164 Recall@10** on the same
 5,183 documents and 300 judged test queries. Elasticsearch served the median
@@ -36,7 +39,10 @@ judgments.
   median and the nearest-rank p95 over all measured queries.
 
 This was one local run on Windows 11, an Intel Core Ultra 9 285H, Python 3.12.11,
-and a single-node Docker Elasticsearch 9.5.5 with a 1 GiB JVM heap.
+and a single-node Docker Elasticsearch 9.5.5 with a 1 GiB JVM heap. The equal
+aggregate scores measure retrieval quality on this split. Query-level score
+parity is checked separately against the committed Elasticsearch fixture
+(`tests/data/es_parity.json`).
 
 ## How it compares with the recorded run
 
@@ -51,14 +57,29 @@ and a single-node Docker Elasticsearch 9.5.5 with a 1 GiB JVM heap.
 
 ## Reproduce
 
-The script that made this run was replaced by `searchengine-bench`, which
-measures the same things and more (see the README):
-
 ```bash
-pip install -e ".[es]"
+pip install -e .
 docker compose up -d --wait
-searchengine-bench --scifact datasets/scifact --download --engine both
+curl -fL -o scifact.zip https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip
+python -m zipfile -e scifact.zip datasets/beir
+python -m scripts.benchmark_scifact datasets/beir/scifact --es-url http://127.0.0.1:9200
 ```
 
 The archive used for this run has SHA-256
 `536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165`.
+
+BEIR's copy goes in `datasets/beir`, apart from `datasets/scifact`, where
+`searchengine-bench` keeps SciFact's own files: the two copies hold different
+files under the same names. The script prints its results as JSON, as in
+[scifact-results.json](scifact-results.json). It indexes the corpus into a
+temporary Elasticsearch index through `searchengine.elasticsearch`, and
+deletes that index when it is done. Run again on this project's current code,
+on Linux with Python 3.13 and Elasticsearch 9.5.5, it gives the same nDCG@10
+and Recall@10 for both engines, to the last digit; only the times differ.
+
+`searchengine-bench` runs the larger benchmark:
+
+```bash
+pip install -e ".[es]"
+searchengine-bench --scifact datasets/scifact --download --engine both
+```

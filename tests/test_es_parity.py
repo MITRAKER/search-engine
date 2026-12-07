@@ -31,6 +31,10 @@ from searchengine.scoring import float32
 
 GOLDEN = json.loads((Path(__file__).parent / "data" / "es_parity.json").read_text("utf-8"))
 CASES = GOLDEN["cases"]
+# tests/test_elasticsearch_backend.py runs these cases on a live server through
+# searchengine.elasticsearch, and compares within this relative tolerance. Its
+# index uses the same analyzer and BM25, so the scores are in fact equal.
+TOLERANCE = 1e-6
 
 
 @pytest.fixture(scope="module")

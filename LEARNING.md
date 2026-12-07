@@ -584,6 +584,9 @@ them fairly on a real benchmark.
 - `searchengine --engine es ...` on the command line.
 - Tests in three layers (see 4.5), including a CI job that starts a real
   Elasticsearch and runs both engines side by side.
+- `searchengine/elasticsearch.py`, a second and lighter way to reach
+  Elasticsearch, which reached main first (with PR #10) and runs the demo
+  video's commands: see 4.6.
 
 The `elasticsearch` package is optional: `pip install -e ".[es]"`. The
 from-scratch engine still needs nothing outside the standard library.
@@ -809,6 +812,97 @@ digest, and `tests/test_repo_config.py` fails if the two ever drift apart.
 The release workflow starts the same container, so a tag whose integration
 tests fail is never released.
 
+### 4.6 A second, lighter backend
+
+`searchengine/elasticsearch.py` talks to the same Elasticsearch in another
+way. It came with PR #10, before `es_engine` was merged, and it is the
+backend of the demo video. Putting the two side by side is a lesson in
+trade-offs:
+
+| | `ElasticsearchEngine` (`searchengine/es_engine.py`) | `ElasticsearchIndex` (`searchengine/elasticsearch.py`) |
+|---|---|---|
+| HTTP | the official `elasticsearch` client, an optional extra | `urllib`, from the standard library |
+| The index | one that `--engine es` and the web page keep between runs, checked against a fingerprint before it is reused (`searchengine-bench` makes a new one and deletes it) | the one you name, or `temporary()`: a new index with a random name, deleted afterwards |
+| Requests | built as plain data by `es_dsl`, and tested as data | built in the same module as the HTTP calls, and tested through the requests sent |
+| Answers | hits with highlights, facets, the total, "did you mean" | hits, category counts and explanations |
+| A category filter | a `post_filter`: the counts still cover every category | a `bool` filter in the query: the counts cover only the chosen one (exercise 4 below) |
+| Used by | `--engine es`, the web page, `searchengine-bench` | `--es-url` alone, `scripts/benchmark_scifact.py` |
+
+Both make the same analyzer, the same BM25 and one shard, so they score
+alike. A unit test checks that the two indexes have the same analyzer
+steps, map the title and the body alike, and use the same BM25
+parameters, and a live test runs the golden cases of chapter 2 through
+`ElasticsearchIndex` and gets the recorded scores back exactly, in the same
+order. (Codex's own live test allows a relative difference of 1e-6.) PR #10
+also pointed `scripts/make_parity_golden.py` at `index_definition()`, but
+did not record the golden file again: the file it shipped had been
+recorded with the script's own copy of the same analyzer. The file is now
+recorded with `es_dsl`'s definitions (4.5), and the live test above shows
+that an index made by `index_definition()` gives back exactly the recorded
+scores.
+
+**Why a temporary index?** Each run starts from nothing, so no index left by
+an earlier run, with older data or other settings, can change the answer.
+Two runs at once cannot get in each other's way either, because each index
+has a random name (`searchengine-` and a UUID). The price is time: every
+run loads the whole data file again. That is fine for the 25 sample
+documents or for one benchmark run, and wrong for a search box, which is
+what `es_engine`'s lasting index is for, and why it checks so carefully that
+an index it finds is one it made.
+
+**Cleaning up, whatever happens.** `temporary()` is a context manager: the
+code after its `yield` sits in a `finally`, so the index is deleted when the
+search fails, and on Ctrl-C too. The command line's `fill_index` follows the
+same rule: it never leaves a half-built index behind.
+
+**Bounded batches.** `add_many` streams the documents in bulk requests of at
+most 500 documents or 16 MiB, whichever comes first, and refuses a single
+document bigger than that. Given a stream, such as `load_jsonl`'s, its
+memory stays bounded whatever the file's size, and no request is larger
+than Elasticsearch accepts (100 MB by default). The command line gives it a
+list instead: it checks every document before the first request, as
+`--engine es --reindex` does, and reading the file a second time would not
+work when `--data` is a pipe.
+
+**A server that is not there, or is not Elasticsearch.** Because the
+command line checks the documents and the query first, bad input gets its
+own message and no index is made for it. What fails after that is the
+server's doing, and gets one line that names the URL. Which line depends
+on what Python raises, and that is worth knowing:
+
+- While `urllib` connects and sends, it wraps every `OSError` in a
+  `URLError`, whose `reason` says what happened. A refused connection means
+  that nothing is listening, and gets the hint to start Elasticsearch, as
+  with `--engine es`. Anything else (a host name that does not resolve, a
+  certificate that does not verify, a reset in the middle of a large load,
+  a timeout) is printed as it is, because starting a server would not help.
+- What is raised while the answer is read is not wrapped: a reset or a
+  timeout arrives as a plain `OSError`, and is printed the same way.
+- An HTTP error status, from Elasticsearch or from another web server on
+  the port, becomes the backend's own `OSError`, with up to 2,000 bytes of
+  the answer. Most servers send an HTML page of many lines
+  (`python -m http.server` answers a `PUT` with 501), and `repr()` keeps it
+  on one.
+- A program that does not speak HTTP makes `http.client` raise an
+  `HTTPException`, which is not an `OSError`. An answer that is not JSON
+  raises `json.JSONDecodeError`, or `UnicodeDecodeError` when it is not
+  even UTF-8. JSON that is not Elasticsearch's fails where the backend
+  reads it: a `KeyError` for a missing field, a `TypeError` for a list or
+  `null` where it reads an object, an `AttributeError`, or a
+  `StopIteration` for a bulk answer that reports errors but names none.
+  The command line says that the server "did not answer as Elasticsearch
+  does". Since the input was checked first, a `TypeError` here can only
+  come from the answer.
+
+The results are printed after all that, outside the `try`, so that a closed
+pipe (`searchengine … | head -1`) is not blamed on the server either.
+
+**Testing it without a server.** Its tests replace `urlopen` with a function
+that records each request and hands back a canned answer (pytest's
+`monkeypatch`). That is the fake-client layer of 4.5 one level lower: a
+stand-in for HTTP itself rather than for a client library. The assertions
+then read the requests: the method, the URL, the JSON body.
+
 ### Try it
 
 ```bash
@@ -818,7 +912,8 @@ searchengine --engine es "inverted index"  # creates and fills the index once
 searchengine --engine es --category ranking "bm25"
 searchengine --engine es --explain "bm25 ranking"
 searchengine --engine es "elastisearch"     # did you mean, from the term suggester
-pytest -m integration                       # both engines side by side
+searchengine --es-url http://localhost:9200 --autocomplete "inverted ind"   # a temporary index (4.6)
+make integration                            # both engines side by side, and both backends
 ```
 
 ### Interview questions you can now answer
@@ -844,6 +939,9 @@ pytest -m integration                       # both engines side by side
   data into a new index and check it. Then move an alias from the old index
   to the new one, in one request, and only then delete the old index.
   Searches use the alias, so they never see a half-built index.
+- *When would you search a temporary index rather than a lasting one?* When
+  each run must start clean and runs must not share state: tests, benchmarks,
+  one-off jobs. It costs a full load every time, so not for live search.
 
 ### Exercises
 
@@ -865,6 +963,10 @@ pytest -m integration                       # both engines side by side
    one edit (the "optimal string alignment" distance), as Lucene does. Then
    "rnak" gets the same suggestion from both engines: add an integration
    test that shows it.
+7. Time `searchengine --es-url http://localhost:9200 "inverted index"` and
+   `searchengine --engine es "inverted index"` (run the second one twice).
+   Where does the temporary index spend its time? Then load the sample data
+   into an `ElasticsearchIndex` once, from Python, and time a search alone.
 
 ---
 
@@ -899,6 +1001,13 @@ slipping.
 - `scripts/make_trec_eval_golden.py`, which records trec_eval's own scores
   for 200 random rankings in `tests/data/trec_eval.json`. Our metrics must
   agree with every one of them.
+
+`scripts/benchmark_scifact.py` reached main first, with PR #10: a smaller
+benchmark of nDCG@10, Recall@10, and the median and 95th percentile of the
+query times for both engines, on BEIR's copy of SciFact. Its first run, on a Windows laptop, is the one in
+the demo video ([docs/scifact-benchmark.md](docs/scifact-benchmark.md)), and
+it agrees with the recorded run of `searchengine-bench` on quality: nDCG@10
+is 0.6860 for both engines in both.
 
 ### 5.1 How search quality is measured
 
