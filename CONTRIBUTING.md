@@ -62,9 +62,11 @@ Elasticsearch version, or the index settings and queries in
 `searchengine/es_dsl.py`, which the script uses. If you change our analyzer,
 first change its two Elasticsearch copies to match: `analysis_settings()` in
 that file, and `index_definition()` in `searchengine/elasticsearch.py` (a
-test checks that the two agree). If you change the scoring on purpose so that it departs from
-Elasticsearch, the parity tests should fail, and the difference needs a
-documented reason.
+test checks that the two agree). Then record again what a live server
+answers for the settings, in `engine_settings()` in `tests/fake_es.py`,
+which a unit test compares with `es_dsl`'s. If you change the scoring on
+purpose so that it departs from Elasticsearch, the parity tests should fail,
+and the difference needs a documented reason.
 
 ```bash
 docker compose up -d --wait                # Elasticsearch on localhost:9200

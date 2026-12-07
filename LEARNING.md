@@ -830,13 +830,16 @@ trade-offs:
 
 Both make the same analyzer, the same BM25 and one shard, so they score
 alike. A unit test checks that the two indexes have the same analyzer
-steps and the same BM25 parameters, and a live test runs the golden cases
-of chapter 2 through `ElasticsearchIndex` and gets the recorded scores
-back exactly, in the same order. (Codex's own live test allows a relative
-difference of 1e-6.) PR #10 recorded the golden file in an index made by
-`index_definition()`. It is now recorded with `es_dsl`'s definitions
-(4.5), which make the same analyzer and the same BM25: the live test above
-shows that the scores are the same either way.
+steps, map the title and the body alike, and use the same BM25
+parameters, and a live test runs the golden cases of chapter 2 through
+`ElasticsearchIndex` and gets the recorded scores back exactly, in the same
+order. (Codex's own live test allows a relative difference of 1e-6.) PR #10
+also pointed `scripts/make_parity_golden.py` at `index_definition()`, but
+did not record the golden file again: the file it shipped had been
+recorded with the script's own copy of the same analyzer. The file is now
+recorded with `es_dsl`'s definitions (4.5), and the live test above shows
+that an index made by `index_definition()` gives back exactly the recorded
+scores.
 
 **Why a temporary index?** Each run starts from nothing, so no index left by
 an earlier run, with older data or other settings, can change the answer.
@@ -854,19 +857,45 @@ same rule: it never leaves a half-built index behind.
 
 **Bounded batches.** `add_many` streams the documents in bulk requests of at
 most 500 documents or 16 MiB, whichever comes first, and refuses a single
-document bigger than that. Memory stays bounded whatever the file's size,
-and no request is larger than Elasticsearch accepts (100 MB by default).
+document bigger than that. Given a stream, such as `load_jsonl`'s, its
+memory stays bounded whatever the file's size, and no request is larger
+than Elasticsearch accepts (100 MB by default). The command line gives it a
+list instead: it checks every document before the first request, as
+`--engine es --reindex` does, and reading the file a second time would not
+work when `--data` is a pipe.
 
-**A server that is not there, or is not Elasticsearch.** `urllib` reports
-the first as a `URLError`, which is an `OSError`. Another program on the
-port, one that does not speak HTTP, makes it raise
-`http.client.HTTPException`, which is not an `OSError`, so a handler for
-`OSError` alone lets it through as a traceback. An answer that is not JSON
-raises `json.JSONDecodeError`, and one that is JSON but not Elasticsearch's
-fails only where the backend reads a field it lacks, as a `KeyError`. The
-command line catches all of them around the backend and prints one line, as
-it does with `--engine es`: "cannot reach Elasticsearch at …", or "… did
-not answer as Elasticsearch does".
+**A server that is not there, or is not Elasticsearch.** Because the
+command line checks the documents and the query first, bad input gets its
+own message and no index is made for it. What fails after that is the
+server's doing, and gets one line that names the URL. Which line depends
+on what Python raises, and that is worth knowing:
+
+- While `urllib` connects and sends, it wraps every `OSError` in a
+  `URLError`, whose `reason` says what happened. A refused connection means
+  that nothing is listening, and gets the hint to start Elasticsearch, as
+  with `--engine es`. Anything else (a host name that does not resolve, a
+  certificate that does not verify, a reset in the middle of a large load,
+  a timeout) is printed as it is, because starting a server would not help.
+- What is raised while the answer is read is not wrapped: a reset or a
+  timeout arrives as a plain `OSError`, and is printed the same way.
+- An HTTP error status, from Elasticsearch or from another web server on
+  the port, becomes the backend's own `OSError`, with up to 2,000 bytes of
+  the answer. Most servers send an HTML page of many lines
+  (`python -m http.server` answers a `PUT` with 501), and `repr()` keeps it
+  on one.
+- A program that does not speak HTTP makes `http.client` raise an
+  `HTTPException`, which is not an `OSError`. An answer that is not JSON
+  raises `json.JSONDecodeError`, or `UnicodeDecodeError` when it is not
+  even UTF-8. JSON that is not Elasticsearch's fails where the backend
+  reads it: a `KeyError` for a missing field, a `TypeError` for a list or
+  `null` where it reads an object, an `AttributeError`, or a
+  `StopIteration` for a bulk answer that reports errors but names none.
+  The command line says that the server "did not answer as Elasticsearch
+  does". Since the input was checked first, a `TypeError` here can only
+  come from the answer.
+
+The results are printed after all that, outside the `try`, so that a closed
+pipe (`searchengine … | head -1`) is not blamed on the server either.
 
 **Testing it without a server.** Its tests replace `urlopen` with a function
 that records each request and hands back a canned answer (pytest's
@@ -974,8 +1003,8 @@ slipping.
   agree with every one of them.
 
 `scripts/benchmark_scifact.py` reached main first, with PR #10: a smaller
-benchmark of nDCG@10, Recall@10 and the time of each query for both engines,
-on BEIR's copy of SciFact. Its first run, on a Windows laptop, is the one in
+benchmark of nDCG@10, Recall@10, and the median and 95th percentile of the
+query times for both engines, on BEIR's copy of SciFact. Its first run, on a Windows laptop, is the one in
 the demo video ([docs/scifact-benchmark.md](docs/scifact-benchmark.md)), and
 it agrees with the recorded run of `searchengine-bench` on quality: nDCG@10
 is 0.6860 for both engines in both.

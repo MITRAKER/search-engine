@@ -62,6 +62,14 @@ def workflow_job(workflow: str, job: str) -> str:
     return re.split(r"\n  [a-z][a-z0-9_-]*:\n", after, maxsplit=1)[0]
 
 
+def job_env(workflow: str, job: str) -> str:
+    """The variables a job sets for all its steps: its own env block, not a
+    service's or a step's, and not a line that is commented out."""
+    block = re.search(r"^    env:\n((?: {6}.*\n)+)", workflow_job(workflow, job), re.M)
+    assert block, f"the {job} job of {workflow} sets no variables for its steps"
+    return block.group(1)
+
+
 @pytest.mark.parametrize(
     ("workflow", "job"), [("ci.yml", "integration"), ("release.yml", "release")]
 )
@@ -70,9 +78,9 @@ def test_the_live_tests_of_both_backends_cannot_be_skipped(workflow, job):
     tests, which default to localhost. The live tests of searchengine.elasticsearch
     (tests/test_elasticsearch_backend.py) read only $ES_URL, and are skipped
     without it, so the job must set it too, however redundant it looks."""
-    steps = workflow_job(workflow, job)
-    assert "ES_URL: http://localhost:9200" in steps
-    assert 'REQUIRE_ES: "1"' in steps
+    env = job_env(workflow, job)
+    assert re.search(r"^ {6}ES_URL: http://localhost:9200$", env, re.M)
+    assert re.search(r'^ {6}REQUIRE_ES: "1"(?: #.*)?$', env, re.M)
 
 
 def test_ci_fetches_every_file_of_the_page_from_the_wheel():

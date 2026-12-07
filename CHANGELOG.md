@@ -51,14 +51,16 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   titles (`search_as_you_type`). `ElasticsearchIndex.temporary()` makes an
   index of its own and deletes it afterwards. Live tests run the golden
   cases through it and get the same scores, in the same order, and a unit
-  test checks that its index has the same analyzer steps and BM25
-  parameters as `es_dsl`'s.
+  test checks that its index has the same analyzer steps, title and body
+  mappings, and BM25 parameters as `es_dsl`'s.
 - From #10, `searchengine --es-url URL` without `--engine`: each run loads
   `--data` into a temporary index with `searchengine.elasticsearch`, then
   searches it, completes titles (`--autocomplete`) or filters a category
-  (`--category`), as in the demo video (`docs/search-engine-demo.mp4`). A
-  server that is not there, or does not answer as Elasticsearch does, gets
-  a one-line error, as with `--engine es`.
+  (`--category`), as in the demo video (`docs/search-engine-demo.mp4`). The
+  documents and the query are checked before the first request. A server
+  that is not there, or does not answer as Elasticsearch does, then gets a
+  one-line error that names the URL, as with `--engine es`; only a refused
+  connection gets the hint to start Elasticsearch.
 - Integration tests that run both engines side by side on a real
   Elasticsearch (`make integration`), and a CI job that runs them against an
   Elasticsearch service container. The release workflow runs them too.
@@ -84,8 +86,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Elasticsearch systems run on a new index that is deleted afterwards, even
     when the run fails. An existing index is refused, not replaced.
 - From #10, `scripts/benchmark_scifact.py`: both engines on BEIR's copy of
-  SciFact (nDCG@10, Recall@10 and the time of each query), and its first run,
-  `docs/scifact-benchmark.md` and `docs/scifact-results.json`.
+  SciFact (nDCG@10, Recall@10, and the median and 95th percentile of the
+  query times), and its first run, `docs/scifact-benchmark.md` and
+  `docs/scifact-results.json`.
 - SciFact, the BEIR benchmark, as judged queries: `fetch_scifact` downloads
   it and checks the archive against a pinned SHA-256 before unpacking its
   three files, and `load_scifact_claims` reads the claims as queries and the
@@ -235,6 +238,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of the longest words: it is now 16,385 characters.
 - Indexing and fuzzy search no longer check every token and every candidate
   word again, which had made them up to 10% slower.
+- `--es-url`, in `searchengine` and `searchengine-web`, refuses a URL that
+  is not ASCII or holds a space or a control character, as a usage error.
+  `urlsplit` let such a URL through, and `http.client` refused it only when
+  it sent the first request. (A host name outside ASCII has an ASCII form
+  that starts with `xn--`.)
 
 ## [0.1.0] - 2026-11-17
 

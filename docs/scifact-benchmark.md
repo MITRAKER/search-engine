@@ -1,11 +1,12 @@
 # SciFact: the first benchmark run
 
 `scripts/benchmark_scifact.py` compares the two engines on BEIR's SciFact:
-nDCG@10, Recall@10 and the time of each query. This page is its first run,
-made on a Windows laptop, and the run shown in the
-[demo video](search-engine-demo.mp4). `searchengine-bench` measures the same
-things and more (MRR, MAP, Recall@100, a significance test, five systems), and
-its recorded run is in [benchmarks/scifact.md](../benchmarks/scifact.md).
+nDCG@10, Recall@10, and the median and 95th percentile of the query times.
+This page is its first run, made on a Windows laptop, and the run shown in
+the [demo video](search-engine-demo.mp4). `searchengine-bench` measures the
+same things and more (MRR, MAP, Recall@100, a significance test, five
+systems), and its recorded run is in
+[benchmarks/scifact.md](../benchmarks/scifact.md).
 
 Both engines reached **0.6860 nDCG@10** and **0.8164 Recall@10** on the same
 5,183 documents and 300 judged test queries. Elasticsearch served the median

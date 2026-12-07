@@ -2,16 +2,22 @@
 
 (--es-url without --engine uses searchengine.elasticsearch instead: see
 tests/test_elasticsearch_backend.py, and the tests at the end of this file,
-which check what the command sends it, and the errors for a server that is
-not there or is not Elasticsearch. The checks of the arguments are shared,
-so some tests here try both.)
+which check what the command sends it, that bad input fails before the
+first request, and the errors for a server that is not there or is not
+Elasticsearch. The checks of the arguments are shared, so some tests here
+try both.)
 """
 
+import io
 import json
+import socket
+import ssl
 import sys
-from http.client import BadStatusLine
+from contextlib import redirect_stdout
+from email.message import Message
+from http.client import BadStatusLine, RemoteDisconnected
 from io import BytesIO
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 import pytest
 from elastic_transport import ConnectionError as TransportConnectionError
@@ -19,6 +25,7 @@ from elastic_transport import ConnectionTimeout
 
 from searchengine.cli import main
 from searchengine.datasets import SAMPLE
+from searchengine.index import MAX_QUERY_LENGTH
 from tests.fake_es import BAD_LINES, GOOD_LINE, fake_client, not_found, search_response
 
 HIT = {
@@ -310,6 +317,13 @@ def test_autocomplete_with_the_es_engine_completes_at_most_20_titles(capsys):
         "http://localhost/#top",
         "http://[::1",  # urlsplit itself refuses these two
         "http://es]:9200",
+        # urlsplit lets these through; http.client would refuse them later
+        "http://localhost:9200/ ",
+        "http://local host:9200",
+        "http://localhost:9200/\t",  # urlsplit even drops the tab
+        "http://localhost:9200/\x7f",
+        "http://localhost:9200/é",
+        "http://bücher.example:9200",  # its ASCII form, xn--bcher-kva.example, is fine
     ],
 )
 @pytest.mark.parametrize("engine", [["--engine", "es"], []])  # [] is a temporary index
@@ -402,10 +416,73 @@ def test_es_url_alone_names_a_server_that_is_not_there(http, capsys):
 @pytest.mark.parametrize(
     ("replies", "reason"),
     [
+        # urllib wraps what is raised while it connects and sends...
+        (
+            [URLError(socket.gaierror(-2, "Name or service not known"))],
+            "gaierror(-2, 'Name or service not known')",
+        ),
+        (
+            [URLError(ssl.SSLCertVerificationError(1, "certificate verify failed"))],
+            "SSLCertVerificationError(1, 'certificate verify failed')",
+        ),
+        ([URLError(TimeoutError("timed out"))], "TimeoutError('timed out')"),
+        (  # a server that drops the connection in the middle of a large load
+            [CREATED, URLError(ConnectionResetError(104, "Connection reset by peer")), DELETED],
+            "ConnectionResetError(104, 'Connection reset by peer')",
+        ),
+        # ...but not what is raised while it reads the answer
+        (
+            [CREATED, LOADED, REFRESHED, TimeoutError("timed out"), DELETED],
+            "TimeoutError('timed out')",
+        ),
+        (
+            [ConnectionResetError(104, "Connection reset by peer")],
+            "ConnectionResetError(104, 'Connection reset by peer')",
+        ),
+        (
+            [RemoteDisconnected("Remote end closed connection without response")],
+            "RemoteDisconnected('Remote end closed connection without response')",
+        ),
+    ],
+)
+def test_es_url_alone_names_a_connection_that_fails(http, capsys, replies, reason):
+    """Only nothing listening gets the hint to start Elasticsearch: starting
+    one does not help a server that is there, behind the wrong certificate,
+    or too slow."""
+    _, answers = http
+    answers.extend(replies)
+    assert main(["--es-url", OTHER_URL, "x"]) == 1
+    assert capsys.readouterr().err == (
+        f"searchengine: error: the connection to {OTHER_URL} failed: {reason}\n"
+    )
+    assert answers == []  # an index that was made was deleted too
+
+
+@pytest.mark.parametrize(
+    ("replies", "reason"),
+    [
         # http.client keeps the line's end: repr() keeps the message on one line.
         ([BadStatusLine("Not HTTP\r\n")], r"BadStatusLine('Not HTTP\r\n')"),
         ([b"<html></html>"], "JSONDecodeError('Expecting value: line 1 column 1 (char 0)')"),
-        ([CREATED, {}, DELETED], "KeyError('errors')"),  # a load answer without "errors"
+        # The answer to a load, the first one the backend reads:
+        (
+            [CREATED, b"\x80\x81\x82", DELETED],
+            r"UnicodeDecodeError('utf-8', b'\x80\x81\x82', 0, 1, 'invalid start byte')",
+        ),
+        ([CREATED, {}, DELETED], "KeyError('errors')"),
+        ([CREATED, [], DELETED], "TypeError('list indices must be integers or slices, not str')"),
+        ([CREATED, None, DELETED], "TypeError(\"'NoneType' object is not subscriptable\")"),
+        (  # errors, but in no item
+            [CREATED, {"errors": True, "items": [{"create": {}}]}, DELETED],
+            "StopIteration()",
+        ),
+        # json gives up on JSON nested too deeply, in words that change from
+        # one Python version to the next: the fake raises the error itself.
+        ([CREATED, RecursionError("too deep"), DELETED], "RecursionError('too deep')"),
+        (  # a search answer whose aggregations are not an object
+            [CREATED, LOADED, REFRESHED, {"hits": {"hits": []}, "aggregations": []}, DELETED],
+            "AttributeError(\"'list' object has no attribute 'get'\")",
+        ),
     ],
 )
 def test_es_url_alone_names_a_server_that_is_not_elasticsearch(http, capsys, replies, reason):
@@ -415,4 +492,97 @@ def test_es_url_alone_names_a_server_that_is_not_elasticsearch(http, capsys, rep
     assert capsys.readouterr().err == (
         f"searchengine: error: {OTHER_URL} did not answer as Elasticsearch does: {reason}\n"
     )
-    assert answers == []  # after a failed load, the index was deleted too
+    assert answers == []  # after a failed load or search, the index was deleted too
+
+
+PAGE = b"<!DOCTYPE HTML>\n<html>\n<body>Unsupported method ('PUT')</body>\n</html>\n"
+ES_ERROR = b'{"error":{"type":"search_phase_execution_exception"},"status":400}'
+
+
+@pytest.mark.parametrize(
+    ("replies", "status", "body"),
+    [
+        # python -m http.server answers so: most servers send a page of many lines
+        ([HTTPError(OTHER_URL, 501, "Unsupported", Message(), BytesIO(PAGE))], 501, PAGE),
+        # Elasticsearch's own errors are one line of JSON
+        (
+            [
+                CREATED,
+                LOADED,
+                REFRESHED,
+                HTTPError(OTHER_URL, 400, "Bad Request", Message(), BytesIO(ES_ERROR)),
+                DELETED,
+            ],
+            400,
+            ES_ERROR,
+        ),
+    ],
+)
+def test_es_url_alone_prints_an_http_error_on_one_line(http, capsys, replies, status, body):
+    _, answers = http
+    answers.extend(replies)
+    assert main(["--es-url", OTHER_URL, "x"]) == 1
+    detail = f"Elasticsearch returned HTTP {status}: {body.decode()}"
+    assert capsys.readouterr().err == f"searchengine: error: {OTHER_URL}: {detail!r}\n"
+    assert answers == []
+
+
+@pytest.mark.parametrize(
+    ("lines", "query", "message"),
+    [
+        (None, "x", "No such file or directory"),
+        ('{"id": "1", "title": "A"}\nnot json\n', "x", ":2: invalid JSON: Expecting value"),
+        ('{"id": "1", "title": 7}\n', "x", "document 1: field 'title' must be a string"),
+        (
+            '{"id": "1", "title": "A"}\n',
+            "x" * (MAX_QUERY_LENGTH + 1),
+            f"queries are limited to {MAX_QUERY_LENGTH} characters",
+        ),
+    ],
+)
+@pytest.mark.parametrize("autocomplete", [[], ["--autocomplete"]])
+def test_es_url_alone_checks_the_input_before_the_first_request(
+    http, capsys, tmp_path, lines, query, message, autocomplete
+):
+    """Bad input gets main()'s own message, which does not blame the server,
+    and no index is made for it."""
+    sent, _ = http
+    data = tmp_path / "data.jsonl"
+    if lines is not None:
+        data.write_text(lines, "utf-8")
+    assert main(["--es-url", OTHER_URL, "--data", str(data), *autocomplete, query]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("searchengine: error: ")
+    assert message in error
+    assert OTHER_URL not in error
+    assert sent == []
+
+
+def test_es_url_alone_keeps_the_errors_that_elasticsearch_reports(http, capsys):
+    """Elasticsearch refusing a document (here, an id that is there already)
+    answers as Elasticsearch does: the backend's own message stays."""
+    sent, answers = http
+    conflict = {"type": "version_conflict_engine_exception"}
+    refused = {"errors": True, "items": [{"create": {"_id": "1", "error": conflict}}]}
+    answers.extend([CREATED, refused, DELETED])
+    assert main(["--es-url", OTHER_URL, "x"]) == 1
+    assert capsys.readouterr().err == (
+        f"searchengine: error: Elasticsearch bulk indexing failed: {conflict}\n"
+    )
+    assert sent[-1][0] == "DELETE"
+
+
+class ClosedStdout(io.StringIO):
+    """A pipe whose reader has gone, as in: searchengine ... | head -1"""
+
+    def write(self, text: str) -> int:
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_es_url_alone_does_not_blame_the_server_for_a_closed_stdout(http, capsys):
+    _, answers = http
+    answers.extend([CREATED, LOADED, REFRESHED, {"hits": {"hits": [TITLE_HIT]}}, DELETED])
+    with redirect_stdout(ClosedStdout()):
+        status = main(["--es-url", OTHER_URL, "x"])
+    assert status == 1
+    assert capsys.readouterr().err == "searchengine: error: [Errno 32] Broken pipe\n"

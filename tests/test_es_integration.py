@@ -13,6 +13,7 @@ import json
 import os
 import random
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -589,18 +590,30 @@ def test_the_lighter_backend_gives_the_golden_scores_exactly(client):
     assert not client.indices.exists(index=lighter.path.removeprefix("/"))
 
 
-def test_the_demo_commands_search_a_temporary_index_each_time(client, capsys):
-    """The README's demo: --es-url alone loads the sample data into a new
-    index, answers from it, and deletes it."""
+def test_the_demo_commands_search_a_temporary_index_each_time(client, capsys, monkeypatch):
+    """The README's three demo commands, as written: --es-url alone loads
+    the sample data into a new index, answers from it, and deletes it. Each
+    run's index is named here, so that another run on the same server, with
+    temporary indices of its own, cannot change the result."""
+    made: list[str] = []
+    temporary = ElasticsearchIndex.temporary
+
+    @contextmanager
+    def named(url: str) -> Iterator[ElasticsearchIndex]:
+        with temporary(url) as index:
+            made.append(index.path.removeprefix("/"))
+            yield index
+
+    monkeypatch.setattr(ElasticsearchIndex, "temporary", staticmethod(named))
     url = default_url()
-    before = set(client.indices.get(index="searchengine-*"))
-    assert main(["--es-url", url, "-k", "1", "inverted index"]) == 0
-    first, categories = capsys.readouterr().out.splitlines()
-    assert first.startswith("1. [")
-    assert first.endswith("] Inverted index  (id=1)")
+    assert main(["--es-url", url, "inverted index", "-k", "3"]) == 0
+    *hits, categories = capsys.readouterr().out.splitlines()
+    assert [hit[:4] for hit in hits] == ["1. [", "2. [", "3. ["]
+    assert hits[0].endswith("] Inverted index  (id=1)")
     assert categories.startswith("Categories: ")
     assert main(["--es-url", url, "--autocomplete", "inverted ind"]) == 0
     assert capsys.readouterr().out == "Inverted index  (id=1)\n"
     assert main(["--es-url", url, "--category", "indexing", "index"]) == 0
     assert capsys.readouterr().out.endswith("] Inverted index  (id=1)\nCategories: indexing (1)\n")
-    assert set(client.indices.get(index="searchengine-*")) == before
+    assert len(set(made)) == 3
+    assert not any(client.indices.exists(index=name) for name in made)

@@ -20,17 +20,18 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from http.client import HTTPException
 from typing import TYPE_CHECKING, Any, Final
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
 from .datasets import SAMPLE, load_jsonl
-from .elasticsearch import ElasticsearchIndex
+from .elasticsearch import ElasticsearchIndex, SearchResult
 from .es_dsl import MAX_AUTOCOMPLETE, autocomplete_query, explanation_lines
-from .index import MAX_RESULTS, InvertedIndex, SearchOptions
+from .index import MAX_RESULTS, InvertedIndex, SearchOptions, normalize_document, split_phrase
 
 if TYPE_CHECKING:
     from elasticsearch import Elasticsearch
@@ -40,6 +41,22 @@ if TYPE_CHECKING:
 # The engine chosen by --es-url without --engine: a temporary index, through
 # searchengine.elasticsearch. It is not one of --engine's choices.
 TEMPORARY_INDEX: Final = "temporary"
+
+# What searchengine.elasticsearch raises, once the input is checked, for an
+# answer that is not Elasticsearch's: not HTTP; not JSON, not even UTF-8, or
+# nested deeper than json reads; or JSON without what the backend reads in
+# it (a key that is missing, a list or null where it reads an object, or a
+# bulk answer that reports errors but names none).
+_NOT_ELASTICSEARCH: Final = (
+    HTTPException,
+    json.JSONDecodeError,
+    UnicodeDecodeError,
+    RecursionError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    StopIteration,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -86,6 +103,10 @@ def check_es_url(parser: argparse.ArgumentParser, url: str) -> None:
     """Refuse a URL that is not plain http(s)://host[:port][/path].
 
     Credentials in a URL would show in the process list and the shell history.
+    A URL is written in ASCII, without spaces or control characters (a host
+    name outside ASCII has an ASCII form that starts with xn--). urlsplit
+    lets such characters through, but http.client refuses them when it
+    sends the first request, too late to say that the URL is at fault.
     """
     not_a_url = f"--es-url must be an http:// or https:// URL, not {url!r}"
     try:
@@ -97,6 +118,8 @@ def check_es_url(parser: argparse.ArgumentParser, url: str) -> None:
         parser.error(not_a_url)
     if parts.username is not None or parts.query or parts.fragment:
         parser.error("--es-url must not hold a user name, a password, a query or a fragment")
+    if not re.fullmatch(r"[!-~]+", url):  # printable ASCII: no space, no control character
+        parser.error(f"--es-url must be ASCII, without spaces or control characters, not {url!r}")
 
 
 def _check_es_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
@@ -185,36 +208,61 @@ def _cannot_reach(url: str) -> int:
     return 1
 
 
+def _connection_failed(url: str, reason: object) -> int:
+    """Nothing listening at the URL gets the hint to start Elasticsearch, as
+    with --engine es. Any other failure of the connection is named: a host
+    name that does not resolve, a TLS handshake that fails, a reset, a
+    timeout. repr() keeps it on one line."""
+    if isinstance(reason, ConnectionRefusedError):
+        return _cannot_reach(url)
+    print(f"searchengine: error: the connection to {url} failed: {reason!r}", file=sys.stderr)
+    return 1
+
+
 def _run_temporary_index(args: argparse.Namespace) -> int:
-    """--es-url alone: a server that is not there, or is not Elasticsearch,
-    gets a one-line error, as with --engine es. main() reports the rest."""
+    """--es-url alone. The documents and the query are checked before the
+    first request, and main() reports what is wrong with them. What goes
+    wrong after that is the server's doing, and gets one line that names
+    the URL, as with --engine es."""
+    documents = [normalize_document(doc) for doc in load_jsonl(args.data)]
+    split_phrase(args.query)  # the check that search and autocomplete start with
     try:
-        _search_temporary_index(args)
-    except URLError:
-        # Not an HTTP error: the backend turns those into OSError. So nothing
-        # answered at that address, or the TLS handshake failed.
-        return _cannot_reach(args.es_url)
-    except (HTTPException, KeyError, json.JSONDecodeError) as error:
-        # Something answered, but not as Elasticsearch does: another program
-        # on that port, or an answer without the fields the backend reads.
-        # repr() keeps what the server sent on one line, control characters
-        # and all.
+        lines = _search_temporary_index(args, documents)
+    except URLError as error:
+        # urllib wraps what is raised while it connects and sends.
+        return _connection_failed(args.es_url, error.reason)
+    except OSError as error:
+        if isinstance(error.__cause__, HTTPError):
+            # The backend's own error for an HTTP error status, with up to
+            # 2,000 bytes of the answer: one line of JSON from Elasticsearch,
+            # an HTML page of many lines from most other servers.
+            print(f"searchengine: error: {args.es_url}: {str(error)!r}", file=sys.stderr)
+            return 1
+        # Raised while an answer is read, which urllib does not wrap.
+        return _connection_failed(args.es_url, error)
+    except _NOT_ELASTICSEARCH as error:
+        # Something answered, but not as Elasticsearch does. repr() keeps
+        # what the server sent on one line, control characters and all.
         print(
             f"searchengine: error: {args.es_url} did not answer as Elasticsearch does: {error!r}",
             file=sys.stderr,
         )
         return 1
+    for line in lines:  # outside the try: a closed stdout is not the server's doing
+        print(line)
     return 0
 
 
-def _search_temporary_index(args: argparse.Namespace) -> None:
-    """Load --data into a new index, search it, and delete it: --es-url alone."""
+def _search_temporary_index(args: argparse.Namespace, documents: list[dict[str, str]]) -> list[str]:
+    """Load the documents into a new index, search it, delete it, and
+    return the lines to print."""
     with ElasticsearchIndex.temporary(args.es_url) as index:
-        index.add_many(load_jsonl(args.data))
+        index.add_many(documents)
         if args.autocomplete:
-            for hit in index.autocomplete(args.query, k=args.k):
-                print(f"{hit.title}  (id={hit.doc_id})")
-            return
+            return [
+                f"{hit.title}  (id={hit.doc_id})"
+                for hit in index.autocomplete(args.query, k=args.k)
+            ]
         result = index.search(
             args.query,
             k=args.k,
@@ -223,17 +271,19 @@ def _search_temporary_index(args: argparse.Namespace) -> None:
             category=args.category,
             explain=args.explain,
         )
-    if not result.hits:
-        print("No results.")
+    return _result_lines(result)
+
+
+def _result_lines(result: SearchResult) -> list[str]:
+    lines = [] if result.hits else ["No results."]
     for rank, hit in enumerate(result.hits, start=1):
-        print(f"{rank}. [{hit.score:6.3f}] {hit.title}  (id={hit.doc_id})")
+        lines.append(f"{rank}. [{hit.score:6.3f}] {hit.title}  (id={hit.doc_id})")
         if explanation := result.explanations.get(hit.doc_id):
-            print(f"      {explanation['description']}")
+            lines.append(f"      {explanation['description']}")
     if result.categories:
-        print(
-            "Categories: "
-            + ", ".join(f"{key} ({count})" for key, count in result.categories.items())
-        )
+        counts = ", ".join(f"{key} ({count})" for key, count in result.categories.items())
+        lines.append(f"Categories: {counts}")
+    return lines
 
 
 def _run_elasticsearch(
