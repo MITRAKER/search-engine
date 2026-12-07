@@ -148,6 +148,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   answer, from a user without root rights), and a step that serves the page,
   its script, stylesheet and icon from the built wheel. The release workflow
   runs the browser tests too.
+- Python 3.15: CI runs the tests on it too, and the package lists it.
+  Dependabot proposes it for the Docker image.
 - `LEARNING.md` chapter 6: a web page and an API over both engines.
 
 ### Changed

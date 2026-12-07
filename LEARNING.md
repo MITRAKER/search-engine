@@ -479,7 +479,7 @@ A **workflow** (`.github/workflows/*.yml`) says *when* to run (`on:` push,
 pull request, schedule, tag) and *what* to run (`jobs:`, each a list of
 `steps:`). Things worth noticing in `ci.yml`:
 
-- **Matrix**: the test job runs once per Python version (3.11 to 3.14).
+- **Matrix**: the test job runs once per Python version (3.11 to 3.15).
 - **Least privilege**: the token gets `contents: read` unless a job needs more.
 - **Pinned actions**: `actions/checkout@3d3c42e5...  # v7.0.1`. A tag like
   `v7` can be moved by whoever controls it; a commit SHA cannot. Dependabot
