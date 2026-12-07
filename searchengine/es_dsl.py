@@ -112,7 +112,7 @@ def index_mappings(fields: Iterable[str] = DEFAULT_FIELDS) -> dict[str, Any]:
     The document id is also kept as a keyword, so results with the same score
     can be sorted by id, as ``InvertedIndex`` sorts them.
 
-    The mapping is written exactly as Elasticsearch 9.5.5 returns it from
+    The mapping is written exactly as Elasticsearch 9.5.7 returns it from
     ``GET _mapping``: ``copy_to`` as a list, and the two settings it fills in
     for ``search_as_you_type``. So the engine can check that an index still
     has this mapping by comparing the two for equality.

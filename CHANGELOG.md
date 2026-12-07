@@ -200,6 +200,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and a category longer than the 256 characters the category filter takes.
   So `searchengine`, `searchengine-web` and the Elasticsearch loader refuse
   such a data file alike.
+- Elasticsearch 9.5.7 (was 9.5.5) for development, CI and releases, pinned
+  by the same digest in `docker-compose.yml` and both workflows. The golden
+  file and the SciFact report were recorded again on it: every score is the
+  same, and only the times moved.
 
 ### Fixed
 

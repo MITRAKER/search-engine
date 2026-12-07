@@ -745,7 +745,7 @@ def test_suggest_is_bounded_like_search(sample_index):
 
 def test_a_repeated_word_is_one_clause_boosted_by_its_count(sample_index):
     """Lucene merges "indexed indexing index" (one stem, three times) into one
-    clause with boost 3, and Elasticsearch 9.5.5 gives document 1 this score.
+    clause with boost 3, and Elasticsearch 9.5.7 gives document 1 this score.
     Adding up three copies of the word's score gives the 32-bit float below."""
     [hit] = sample_index.search("indexed indexing index", k=1)
     assert (hit.doc_id, hit.score) == ("1", 7.264875411987305)

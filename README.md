@@ -68,7 +68,7 @@ hits = index.search("inverted", options=SearchOptions(fuzzy=True))
 
 ```bash
 pip install -e ".[es]"                             # adds the Elasticsearch client
-docker compose up -d --wait                        # Elasticsearch 9.5.5 on localhost:9200
+docker compose up -d --wait                        # Elasticsearch 9.5.7 on localhost:9200
 searchengine --engine es "inverted index"          # the first run creates and fills the index
 searchengine --engine es --category ranking "search"   # only one category, with facet counts
 searchengine --engine es --explain "bm25 ranking"  # Elasticsearch's own score breakdown
@@ -155,20 +155,20 @@ recorded run ([benchmarks/scifact.md](benchmarks/scifact.md)):
 
 | System | Engine | nDCG@10 | Recall@100 | p (nDCG vs row 1) | Median ms | p99 ms |
 |---|---|---|---|---|---|---|
-| BM25F, title x3 | from scratch | 0.6860 | 0.9276 |  | 8.13 | 18.94 |
-| BM25F, equal weights | from scratch | 0.6798 | 0.9276 | 0.1305 | 8.47 | 21.97 |
-| TF-IDF, title x3 | from scratch | 0.6524 | 0.9092 | 0.0003 | 5.40 | 15.72 |
-| combined_fields, title x3 | Elasticsearch | 0.6860 | 0.9276 | 1.0000 | 5.64 | 10.23 |
-| best_fields, tie_breaker 0.5 | Elasticsearch | 0.6904 | 0.9142 | 0.5130 | 5.14 | 9.83 |
+| BM25F, title x3 | from scratch | 0.6860 | 0.9276 |  | 9.56 | 21.44 |
+| BM25F, equal weights | from scratch | 0.6798 | 0.9276 | 0.1305 | 9.49 | 22.10 |
+| TF-IDF, title x3 | from scratch | 0.6524 | 0.9092 | 0.0003 | 5.61 | 14.59 |
+| combined_fields, title x3 | Elasticsearch | 0.6860 | 0.9276 | 1.0000 | 5.56 | 13.95 |
+| best_fields, tie_breaker 0.5 | Elasticsearch | 0.6904 | 0.9142 | 0.5130 | 5.95 | 8.95 |
 
 - Both engines give the same BM25F ranking: the same scores and, for every
   claim, the same 100 documents in the same order.
 - BM25 is clearly better than TF-IDF (p = 0.0003, a paired randomization
   test). The other differences could be luck.
 - Elasticsearch answers faster than our pure-Python engine: 5.6 ms against
-  8.1 ms at the median, and its slowest 1% of queries about twice as fast.
-  Times depend on the machine; the quality scores do not, and CI fails if one
-  of them moves.
+  9.6 ms at the median, and 14 ms against 21 ms for the slowest 1% of
+  queries. Times depend on the machine; the quality scores do not, and CI
+  fails if one of them moves.
 
 [LEARNING.md chapter 5](LEARNING.md#chapter-5-measuring-search-quality-on-scifact)
 explains every column, and how these compare with published BM25 numbers.

@@ -1,6 +1,6 @@
 {
- "elasticsearch": "9.5.5",
- "lucene": "10.5.1",
+ "elasticsearch": "9.5.7",
+ "lucene": "10.5.2",
  "made_by": "scripts/make_parity_golden.py",
  "corpus": [
   {

@@ -244,7 +244,7 @@ def test_an_elasticsearch_benchmark_makes_its_own_index_and_deletes_it():
     assert len(fake.called("bulk")[0]["operations"]) == 2 * 25  # an action and a document each
     assert fake.called("indices.delete") == [{"index": DEFAULT_ES_INDEX}]
     assert list(report.index_seconds) == ["es"]
-    assert report.environment["elasticsearch"] == "9.5.5"
+    assert report.environment["elasticsearch"] == "9.5.7"
     assert all(result.server_latency is not None for result in report.results)
 
 
