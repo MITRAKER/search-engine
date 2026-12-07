@@ -533,7 +533,7 @@ def test_a_failed_comparison_leaves_nothing_of_the_last_one(
 
 # ---------- comparing the engines ----------
 
-# Scores, and the _score that Elasticsearch 9.5.5 wrote for each, given as
+# Scores, and the _score that Elasticsearch 9.5.7 wrote for each, given as
 # the boost of a constant_score query.
 ELASTICSEARCH_SCORES = [
     (2.479618072509765625, "2.479618"),  # the fewest digits that read back as this float

@@ -2,7 +2,7 @@
 
 It records every call and answers with canned responses, so a test can check
 both what the engine sends and how it reads the answer. Its index answers as
-Elasticsearch 9.5.5 does for an index this engine made: the settings and the
+Elasticsearch 9.5.7 does for an index this engine made: the settings and the
 mapping in engine_settings() and engine_mappings() were recorded from a live
 server, and test_es_integration.py checks that it still answers so.
 """
@@ -18,7 +18,7 @@ from elasticsearch import Elasticsearch, NotFoundError
 from searchengine.es_dsl import flat_settings, index_fingerprint, index_mappings, index_settings
 
 # Data files that --reindex must refuse before it deletes the index: a good
-# document, then one that Elasticsearch 9.5.5 refuses (a metadata field, a
+# document, then one that Elasticsearch 9.5.7 refuses (a metadata field, a
 # keyword over Lucene's 32,766-byte limit, an empty name, an empty path
 # segment, a path that collides with a mapped field), or one with a lone
 # surrogate, which our own document check (normalize_document) refuses.
@@ -37,7 +37,7 @@ BAD_LINES: Final = (
 
 
 def engine_settings() -> dict[str, Any]:
-    """What Elasticsearch 9.5.5 answers to GET <index>/_settings?flat_settings=true
+    """What Elasticsearch 9.5.7 answers to GET <index>/_settings?flat_settings=true
     for an index that an engine with the default k1 and b made, without the
     entries that differ from index to index (its name, uuid, creation date,
     version and data tier).
@@ -78,7 +78,7 @@ def engine_settings() -> dict[str, Any]:
 
 
 def engine_mappings() -> dict[str, Any]:
-    """What Elasticsearch 9.5.5 answers to GET <index>/_mapping for an index
+    """What Elasticsearch 9.5.7 answers to GET <index>/_mapping for an index
     that an engine with the default fields made, without its _meta."""
     return {
         "dynamic": "false",
@@ -237,7 +237,7 @@ class FakeElasticsearch:
 
     def info(self, **kwargs: Any) -> Response:
         self.record("info", kwargs)
-        return Response({"version": {"number": "9.5.5"}})
+        return Response({"version": {"number": "9.5.7"}})
 
     def count(self, **kwargs: Any) -> Response:
         self.record("count", kwargs)

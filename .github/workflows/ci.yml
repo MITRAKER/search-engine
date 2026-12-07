@@ -102,7 +102,7 @@ jobs:
     services:
       elasticsearch:
         # The same image as docker-compose.yml (tests/test_repo_config.py checks).
-        image: elasticsearch:9.5.5@sha256:b7b0f24e9b5e90656ffe69804b3a48907499ab2b9cd67f02b7af3aff1b026a89
+        image: elasticsearch:9.5.7@sha256:5de5288b464c7bc4445637979d505255fc673fa45ad938ba846badc866c4464d
         env:
           discovery.type: single-node
           xpack.security.enabled: "false"
@@ -171,7 +171,7 @@ jobs:
     services:
       elasticsearch:
         # The same image as docker-compose.yml (tests/test_repo_config.py checks).
-        image: elasticsearch:9.5.5@sha256:b7b0f24e9b5e90656ffe69804b3a48907499ab2b9cd67f02b7af3aff1b026a89
+        image: elasticsearch:9.5.7@sha256:5de5288b464c7bc4445637979d505255fc673fa45ad938ba846badc866c4464d
         env:
           discovery.type: single-node
           xpack.security.enabled: "false"

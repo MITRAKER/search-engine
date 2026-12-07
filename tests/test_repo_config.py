@@ -26,9 +26,18 @@ def compose_version() -> str:
     return compose_image().split(":")[1].split("@")[0]
 
 
+# The report of a past run names the version that run used, whatever
+# docker-compose.yml says now.
+PAST_RUNS = frozenset({"docs/scifact-benchmark.md"})
+
+
 def version_mentions() -> list[tuple[str, str]]:
     files = [ROOT / name for name in ("README.md", "LEARNING.md", "CONTRIBUTING.md")]
-    files += sorted((ROOT / "docs").glob("*.md"))
+    files += sorted(
+        path
+        for path in (ROOT / "docs").glob("*.md")
+        if str(path.relative_to(ROOT)) not in PAST_RUNS
+    )
     for folder in ("searchengine", "scripts", "tests"):
         files += sorted((ROOT / folder).glob("*.py"))
     return [

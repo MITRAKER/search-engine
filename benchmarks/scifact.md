@@ -10,10 +10,10 @@
 
 | System | Engine | Mean ms | Median ms | p95 ms | p99 ms | Inside Elasticsearch, median ms |
 |---|---|---|---|---|---|---|
-| BM25F, title x3 | scratch | 8.68 | 8.13 | 16.51 | 18.94 |  |
-| BM25F, equal weights | scratch | 8.89 | 8.47 | 16.85 | 21.97 |  |
-| TF-IDF, title x3 | scratch | 5.81 | 5.40 | 11.85 | 15.72 |  |
-| combined_fields, title x3 | es | 6.04 | 5.64 | 8.55 | 10.23 | 4.00 |
-| best_fields, tie_breaker 0.5 | es | 5.45 | 5.14 | 7.55 | 9.83 | 3.00 |
+| BM25F, title x3 | scratch | 9.85 | 9.56 | 17.84 | 21.44 |  |
+| BM25F, equal weights | scratch | 9.92 | 9.49 | 18.64 | 22.10 |  |
+| TF-IDF, title x3 | scratch | 6.07 | 5.61 | 11.81 | 14.59 |  |
+| combined_fields, title x3 | es | 6.00 | 5.56 | 7.94 | 13.95 | 4.00 |
+| best_fields, tie_breaker 0.5 | es | 6.16 | 5.95 | 7.87 | 8.95 | 4.00 |
 
-Time to build the index: scratch 4.10 s, es 2.51 s.
+Time to build the index: scratch 4.80 s, es 3.13 s.
