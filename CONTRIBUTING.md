@@ -28,7 +28,7 @@ make audit   # dependencies with known vulnerabilities
 
 `make check` uses one Python version and leaves out the integration tests,
 the browser tests and the benchmark. CI also runs the tests on Python 3.11
-to 3.14, the integration tests and the SciFact benchmark on a real
+to 3.15, the integration tests and the SciFact benchmark on a real
 Elasticsearch, the browser tests in Chromium, builds and installs the
 package and serves the search page from it, builds the Docker image and
 starts it with Elasticsearch, and runs CodeQL and GitHub's dependency

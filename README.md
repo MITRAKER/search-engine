@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/MITRAKER/search-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/MITRAKER/search-engine/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/MITRAKER/search-engine/actions/workflows/codeql.yml/badge.svg)](https://github.com/MITRAKER/search-engine/actions/workflows/codeql.yml)
-[![Python 3.11 to 3.14](https://img.shields.io/badge/python-3.11%20to%203.14-blue)](pyproject.toml)
+[![Python 3.11 to 3.15](https://img.shields.io/badge/python-3.11%20to%203.15-blue)](pyproject.toml)
 [![Coverage 100%](https://img.shields.io/badge/coverage-100%25-brightgreen)](.github/workflows/ci.yml)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230)](https://docs.astral.sh/ruff/)
 [![mypy strict](https://img.shields.io/badge/types-mypy%20strict-2a6db2)](https://mypy-lang.org/)
@@ -192,7 +192,7 @@ Every pull request must pass:
 - **Types**: `mypy --strict`
 - **Coding standard**: [NASA/JPL "Power of Ten" rules adapted to Python](docs/CODING_STANDARD.md),
   checked by a custom static analyzer ([`scripts/check_jpl.py`](scripts/check_jpl.py))
-- **Tests**: pytest and Hypothesis property tests on Python 3.11 to 3.14,
+- **Tests**: pytest and Hypothesis property tests on Python 3.11 to 3.15,
   golden-file tests against Elasticsearch's own output, coverage at least 95%
   (currently 100%), zero warnings allowed
 - **Browser tests**: Playwright drives the search page in Chromium, as a
