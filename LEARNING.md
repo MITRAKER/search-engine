@@ -584,6 +584,9 @@ them fairly on a real benchmark.
 - `searchengine --engine es ...` on the command line.
 - Tests in three layers (see 4.5), including a CI job that starts a real
   Elasticsearch and runs both engines side by side.
+- `searchengine/elasticsearch.py`, a second and lighter way to reach
+  Elasticsearch, which came first (with PR #10) and runs the demo video's
+  commands: see 4.6.
 
 The `elasticsearch` package is optional: `pip install -e ".[es]"`. The
 from-scratch engine still needs nothing outside the standard library.
@@ -809,6 +812,51 @@ digest, and `tests/test_repo_config.py` fails if the two ever drift apart.
 The release workflow starts the same container, so a tag whose integration
 tests fail is never released.
 
+### 4.6 A second, lighter backend
+
+`searchengine/elasticsearch.py` talks to the same Elasticsearch in another
+way. It came with PR #10, before `es_engine` was merged, and it is the
+backend of the demo video. Putting the two side by side is a lesson in
+trade-offs:
+
+| | `es_engine.ElasticsearchEngine` | `elasticsearch.ElasticsearchIndex` |
+|---|---|---|
+| HTTP | the official `elasticsearch` client, an optional extra | `urllib`, from the standard library |
+| The index | one that stays between runs, checked against a fingerprint before it is reused | the one you name, or `temporary()`: a new index with a random name, deleted afterwards |
+| Requests | built as plain data by `es_dsl`, and tested as data | built inside the class |
+| Answers | hits with highlights, facets, the total, "did you mean" | hits, category counts and explanations |
+| A category filter | a `post_filter`: the counts still cover every category | a `bool` filter in the query: the counts cover only the chosen one (exercise 4 below) |
+| Used by | `--engine es`, the web page, `searchengine-bench` | `--es-url` alone |
+
+Both make the same analyzer, the same BM25 and one shard, so they score
+alike. The live test of `ElasticsearchIndex` runs the golden cases of
+chapter 2 through it, and gets the recorded scores back exactly.
+
+**Why a temporary index?** Each run starts from nothing, so no index left by
+an earlier run, with older data or other settings, can change the answer.
+Two runs at once cannot get in each other's way either, because each index
+has a random name (`searchengine-` and a UUID). The price is time: every
+run loads the whole data file again. That is fine for the 25 sample
+documents or for one benchmark run, and wrong for a search box, which is
+what `es_engine`'s lasting index is for, and why it checks so carefully that
+an index it finds is one it made.
+
+**Cleaning up, whatever happens.** `temporary()` is a context manager: the
+code after its `yield` sits in a `finally`, so the index is deleted when the
+search fails, and on Ctrl-C too. The command line's `fill_index` follows the
+same rule: it never leaves a half-built index behind.
+
+**Bounded batches.** `add_many` streams the documents in bulk requests of at
+most 500 documents or 16 MiB, whichever comes first, and refuses a single
+document bigger than that. Memory stays bounded whatever the file's size,
+and no request is larger than Elasticsearch accepts (100 MB by default).
+
+**Testing it without a server.** Its tests replace `urlopen` with a function
+that records each request and hands back a canned answer (pytest's
+`monkeypatch`). That is the fake-client layer of 4.5 one level lower: a
+stand-in for HTTP itself rather than for a client library. The assertions
+then read the requests: the method, the URL, the JSON body.
+
 ### Try it
 
 ```bash
@@ -818,6 +866,7 @@ searchengine --engine es "inverted index"  # creates and fills the index once
 searchengine --engine es --category ranking "bm25"
 searchengine --engine es --explain "bm25 ranking"
 searchengine --engine es "elastisearch"     # did you mean, from the term suggester
+searchengine --es-url http://localhost:9200 --autocomplete "inverted ind"   # a temporary index (4.6)
 pytest -m integration                       # both engines side by side
 ```
 
@@ -844,6 +893,9 @@ pytest -m integration                       # both engines side by side
   data into a new index and check it. Then move an alias from the old index
   to the new one, in one request, and only then delete the old index.
   Searches use the alias, so they never see a half-built index.
+- *When would you search a temporary index rather than a lasting one?* When
+  each run must start clean and runs must not share state: tests, benchmarks,
+  one-off jobs. It costs a full load every time, so not for live search.
 
 ### Exercises
 
@@ -865,6 +917,10 @@ pytest -m integration                       # both engines side by side
    one edit (the "optimal string alignment" distance), as Lucene does. Then
    "rnak" gets the same suggestion from both engines: add an integration
    test that shows it.
+7. Time `searchengine --es-url http://localhost:9200 "inverted index"` and
+   `searchengine --engine es "inverted index"` (run the second one twice).
+   Where does the temporary index spend its time? Then load the sample data
+   into an `ElasticsearchIndex` once, from Python, and time a search alone.
 
 ---
 

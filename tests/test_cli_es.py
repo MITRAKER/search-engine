@@ -1,4 +1,9 @@
-"""The command line with --engine es, against a fake Elasticsearch client."""
+"""The command line with --engine es, against a fake Elasticsearch client.
+
+(--es-url without --engine uses searchengine.elasticsearch instead: see
+tests/test_elasticsearch_backend.py. The checks of the arguments are shared,
+so some tests here try both.)
+"""
 
 import sys
 
@@ -91,9 +96,20 @@ def test_a_failed_fill_deletes_the_half_built_index(capsys):
 @pytest.mark.parametrize("reindex", [[], ["--reindex"]])
 def test_bad_queries_fail_before_the_index_is_touched(capsys, reindex):
     client, fake = fake_client(existing=True)
-    assert main(["--engine", "es", *reindex, "--ranker", "tfidf", "x"], es_client=client) == 1
-    assert "BM25 only" in capsys.readouterr().err
+    too_many_words = " ".join(f"w{n}" for n in range(65))
+    assert main(["--engine", "es", *reindex, too_many_words], es_client=client) == 1
+    assert "limited to 64 terms" in capsys.readouterr().err
     assert fake.calls == []  # with --reindex too: the index is still there
+
+
+@pytest.mark.parametrize("engine", [["--engine", "es"], ["--es-url", "http://127.0.0.1:9200"]])
+def test_elasticsearch_refuses_tf_idf(capsys, engine):
+    client, fake = fake_client(existing=True)
+    with pytest.raises(SystemExit) as exit_info:
+        main([*engine, "--ranker", "tfidf", "x"], es_client=client)
+    assert exit_info.value.code == 2
+    assert "BM25 only" in capsys.readouterr().err
+    assert fake.calls == []
 
 
 def test_reindex_reads_the_data_before_deleting_the_index(capsys, tmp_path):
@@ -181,6 +197,8 @@ def test_an_empty_index_name_is_refused_not_replaced(capsys):
         ["--category", ""],
         ["--autocomplete"],
         ["--engine", "scratch", "--es-url", "http://localhost:9200"],
+        ["--es-url", "http://localhost:9200", "--index", "notes"],  # a temporary index
+        ["--es-url", "http://localhost:9200", "--reindex"],
     ],
 )
 def test_elasticsearch_options_need_the_es_engine(capsys, arguments):
@@ -211,7 +229,7 @@ def test_es_url_chooses_elasticsearch_at_that_url(capsys, monkeypatch):
         return client
 
     monkeypatch.setattr("elasticsearch.Elasticsearch", make_client)
-    assert main(["--es-url", URL, "inverted index"]) == 0
+    assert main(["--engine", "es", "--es-url", URL, "inverted index"]) == 0
     assert urls == [URL]
     assert "1. [ 1.234] Inverted index  (id=1)" in capsys.readouterr().out
 
@@ -219,16 +237,15 @@ def test_es_url_chooses_elasticsearch_at_that_url(capsys, monkeypatch):
 def test_an_unreachable_es_url_is_named(capsys):
     client, fake = fake_client()
     fake.fail_with = TransportConnectionError("refused")
-    assert main(["--es-url", "http://localhost:1", "x"], es_client=client) == 1
+    assert main(["--engine", "es", "--es-url", "http://localhost:1", "x"], es_client=client) == 1
     assert "cannot reach Elasticsearch at http://localhost:1." in capsys.readouterr().err
 
 
 def test_autocomplete_prints_titles(capsys):
     client, fake = fake_client(existing=True)
     fake.search_responses = [search_response([TITLE_HIT])]
-    assert (
-        main(["--es-url", URL, "--autocomplete", "-k", "3", "inverted ind"], es_client=client) == 0
-    )
+    arguments = ["--engine", "es", "--autocomplete", "-k", "3", "inverted ind"]
+    assert main(arguments, es_client=client) == 0
     assert capsys.readouterr().out == "Inverted index\n"
     [search] = fake.called("search")
     assert search["size"] == 3
@@ -259,9 +276,10 @@ def test_a_bad_prefix_fails_before_the_index_is_touched(capsys):
         ["--autocomplete", "-k", "21"],
     ],
 )
-def test_autocomplete_refuses_what_it_cannot_do(capsys, arguments):
+@pytest.mark.parametrize("engine", [["--engine", "es"], []])  # [] is a temporary index
+def test_autocomplete_refuses_what_it_cannot_do(capsys, arguments, engine):
     with pytest.raises(SystemExit) as exit_info:
-        main(["--es-url", URL, *arguments, "x"])
+        main([*engine, "--es-url", URL, *arguments, "x"])
     assert exit_info.value.code == 2
     assert "--autocomplete" in capsys.readouterr().err
 
@@ -281,8 +299,9 @@ def test_autocomplete_refuses_what_it_cannot_do(capsys, arguments):
         "http://es]:9200",
     ],
 )
-def test_bad_es_urls_are_refused(capsys, url):
+@pytest.mark.parametrize("engine", [["--engine", "es"], []])  # [] is a temporary index
+def test_bad_es_urls_are_refused(capsys, url, engine):
     with pytest.raises(SystemExit) as exit_info:
-        main(["--es-url", url, "x"])
+        main([*engine, "--es-url", url, "x"])
     assert exit_info.value.code == 2
     assert "--es-url must" in capsys.readouterr().err

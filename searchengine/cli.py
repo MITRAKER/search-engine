@@ -6,7 +6,13 @@ searchengine --ranker tfidf '"search engine"'
 searchengine --explain "bm25 ranking"
 searchengine --engine es "inverted index"          # Elasticsearch: docker compose up -d --wait
 searchengine --engine es --category indexing "index"
-searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"
+searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"   # a temporary index
+
+Elasticsearch is reached in one of two ways. ``--engine es`` uses
+``es_engine``, whose index stays from one run to the next. ``--es-url``
+without ``--engine`` uses ``searchengine.elasticsearch``, the backend of the
+demo video: each run loads ``--data`` into a new index, searches it and
+deletes it.
 """
 
 from __future__ import annotations
@@ -15,10 +21,11 @@ import argparse
 import html
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlsplit
 
 from .datasets import SAMPLE, load_jsonl
+from .elasticsearch import ElasticsearchIndex
 from .es_dsl import MAX_AUTOCOMPLETE, autocomplete_query, explanation_lines
 from .index import MAX_RESULTS, InvertedIndex, SearchOptions
 
@@ -26,6 +33,10 @@ if TYPE_CHECKING:
     from elasticsearch import Elasticsearch
 
     from .es_engine import ElasticsearchEngine
+
+# The engine chosen by --es-url without --engine: a temporary index, through
+# searchengine.elasticsearch. It is not one of --engine's choices.
+TEMPORARY_INDEX: Final = "temporary"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -37,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--engine",
         choices=["scratch", "es"],
-        help="scratch (the default), or es: Elasticsearch at --es-url",
+        help="scratch (the default), or es: Elasticsearch, in an index kept between runs",
     )
     parser.add_argument(
         "--data",
@@ -52,11 +63,14 @@ def build_parser() -> argparse.ArgumentParser:
     es = parser.add_argument_group("Elasticsearch only")
     es.add_argument(
         "--es-url",
-        help="where Elasticsearch runs, implies --engine es "
-        "(default: $ES_URL, else http://localhost:9200)",
+        help="where Elasticsearch runs. With --engine es, it replaces $ES_URL "
+        "(default: http://localhost:9200). Without --engine, each run loads "
+        "--data into a temporary index, searches it and deletes it",
     )
-    es.add_argument("--index", help="index name (default: searchengine)")
-    es.add_argument("--reindex", action="store_true", help="rebuild the index from --data")
+    es.add_argument("--index", help="index name, with --engine es (default: searchengine)")
+    es.add_argument(
+        "--reindex", action="store_true", help="rebuild the index from --data, with --engine es"
+    )
     es.add_argument("--category", help="only show results in this category")
     es.add_argument(
         "--autocomplete", action="store_true", help="suggest titles for what is typed so far"
@@ -82,13 +96,26 @@ def check_es_url(parser: argparse.ArgumentParser, url: str) -> None:
 
 
 def _check_es_arguments(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """Choose the engine, and refuse Elasticsearch options without it."""
+    """Choose the engine, and refuse what it cannot do.
+
+    ``--es-url`` without ``--engine`` chooses a temporary index (see the
+    module's docstring).
+    """
     if args.engine is None:
-        args.engine = "scratch" if args.es_url is None else "es"
+        args.engine = "scratch" if args.es_url is None else TEMPORARY_INDEX
     es_only = (args.es_url, args.index, args.category)
     used = args.reindex or args.autocomplete or any(arg is not None for arg in es_only)
     if args.engine == "scratch" and used:
-        parser.error("--es-url, --index, --reindex, --category and --autocomplete need --engine es")
+        parser.error(
+            "--es-url, --index, --reindex, --category and --autocomplete need --engine es "
+            "(or, for a temporary index, --es-url without --engine)"
+        )
+    if args.engine == TEMPORARY_INDEX and (args.index is not None or args.reindex):
+        parser.error(
+            "--index and --reindex need --engine es (--es-url alone uses a temporary index)"
+        )
+    if args.ranker != "bm25" and args.engine != "scratch":
+        parser.error("Elasticsearch ranks with BM25 only")
     if args.es_url is not None:
         check_es_url(parser, args.es_url)
     if args.autocomplete and (args.category is not None or args.explain or args.fuzzy):
@@ -111,7 +138,10 @@ def main(argv: Sequence[str] | None = None, *, es_client: Elasticsearch | None =
     try:
         if args.engine == "es":
             return _run_elasticsearch(args, options, es_client)
-        _run_scratch(args, options)
+        if args.engine == TEMPORARY_INDEX:
+            _run_temporary_index(args)
+        else:
+            _run_scratch(args, options)
     except (OSError, ValueError, TypeError) as error:
         # Bad input (a missing file, a malformed line, an overlong query) gets
         # a one-line message, not a traceback.
@@ -139,6 +169,35 @@ def _run_scratch(args: argparse.Namespace, options: SearchOptions) -> None:
             for part in index.explain(args.query, hit.doc_id, options=options):
                 terms = " ".join(part.terms) + (f" x{part.boost}" if part.boost > 1 else "")
                 print(f"      {terms:<24} idf={part.idf:.3f}  tf={part.tf:g}  -> {part.score:.3f}")
+
+
+def _run_temporary_index(args: argparse.Namespace) -> None:
+    """Load --data into a new index, search it, and delete it: --es-url alone."""
+    with ElasticsearchIndex.temporary(args.es_url) as index:
+        index.add_many(load_jsonl(args.data))
+        if args.autocomplete:
+            for hit in index.autocomplete(args.query, k=args.k):
+                print(f"{hit.title}  (id={hit.doc_id})")
+            return
+        result = index.search(
+            args.query,
+            k=args.k,
+            mode=args.mode,
+            fuzzy=args.fuzzy,
+            category=args.category,
+            explain=args.explain,
+        )
+    if not result.hits:
+        print("No results.")
+    for rank, hit in enumerate(result.hits, start=1):
+        print(f"{rank}. [{hit.score:6.3f}] {hit.title}  (id={hit.doc_id})")
+        if explanation := result.explanations.get(hit.doc_id):
+            print(f"      {explanation['description']}")
+    if result.categories:
+        print(
+            "Categories: "
+            + ", ".join(f"{key} ({count})" for key, count in result.categories.items())
+        )
 
 
 def _run_elasticsearch(

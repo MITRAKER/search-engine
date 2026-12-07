@@ -43,6 +43,13 @@ claims.
 | Evaluation | nDCG, MRR, precision, recall and MAP as trec_eval defines them, a significance test, latency percentiles | the same benchmark, through a lean ranking request |
 | Web | a search page and a JSON API over both engines (FastAPI), with a view that compares their rankings | |
 
+A second, lighter Elasticsearch backend, `searchengine.elasticsearch`, needs
+nothing outside the standard library. `searchengine --es-url URL` without
+`--engine` uses it, as the [demo](#demo) shows: each run loads the data into a
+temporary index. It has weighted `combined_fields`, phrases, fuzzy search,
+title autocomplete, category counts and filters, and Lucene's score
+explanations.
+
 ## Quick start
 
 ### From scratch
@@ -129,10 +136,12 @@ searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"
 searchengine --es-url http://127.0.0.1:9200 --category indexing "index"
 ```
 
-`--es-url` picks the Elasticsearch to use, like `--engine es` with `$ES_URL`.
-The first run creates the `searchengine` index and fills it from `--data`;
-later runs reuse it, and `--reindex` rebuilds it. The bundled Compose service
-is for development on your own machine: it listens on localhost only.
+These commands use `searchengine.elasticsearch`: each run indexes the
+selected JSON Lines file in a temporary index, and deletes it afterwards. For
+repeated requests, use `ElasticsearchIndex` from `searchengine.elasticsearch`
+and add the corpus once, or `--engine es`, whose index stays between runs.
+The bundled Compose service is for development on your own machine: it
+listens on localhost only.
 
 The benchmark table in the video is a first run on a Windows laptop
 ([its report](docs/scifact-benchmark.md)). [Results on SciFact](#results-on-scifact)
@@ -232,6 +241,7 @@ searchengine/
   benchmark.py   searchengine-bench: quality and speed of each system
   es_dsl.py      Elasticsearch settings and queries, built as plain data
   es_engine.py   the same engine on Elasticsearch
+  elasticsearch.py  a lighter Elasticsearch backend: a temporary index, no dependency
   highlight.py   snippets, and the matching words marked
   autocomplete.py  title autocomplete
   cli.py         command line, for both engines

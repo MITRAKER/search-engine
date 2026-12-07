@@ -33,8 +33,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Every request is built as plain data by `searchengine.es_dsl`, so it can
     be tested without a server.
 - `searchengine --engine es`, with `--index`, `--reindex`, `--category` and
-  `--autocomplete`. `--es-url URL` chooses Elasticsearch at that URL (or
-  `$ES_URL`), so the commands of the demo video run as they are.
+  `--autocomplete`. `--es-url URL` chooses Elasticsearch at that URL instead
+  of `$ES_URL`, and TF-IDF is refused, as a usage error.
   It checks the query, and with `--reindex` every document of the data file,
   before it touches the index: also for field names and categories that
   Elasticsearch would refuse, text that UTF-8 cannot encode, and documents
@@ -42,6 +42,19 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   timeout, can still fail a `--reindex` after the old index is deleted. It
   deletes a half-built index on an error or on Ctrl-C. Errors, timeouts
   included, are one-line messages.
+- From #10, `searchengine.elasticsearch`: a second, lighter Elasticsearch
+  backend that needs only the standard library. `ElasticsearchIndex` makes an
+  index with the same analyzer, loads documents in bulk requests of at most
+  500 documents and 16 MiB (a duplicate id is an error), searches title and
+  body with weighted `combined_fields` (`multi_match` for phrases and fuzzy
+  queries), filters and counts categories, explains scores, and completes
+  titles (`search_as_you_type`). `ElasticsearchIndex.temporary()` makes an
+  index of its own and deletes it afterwards. Its live tests run the golden
+  cases and get the same scores.
+- From #10, `searchengine --es-url URL` without `--engine`: each run loads
+  `--data` into a temporary index with `searchengine.elasticsearch`, then
+  searches it, completes titles (`--autocomplete`) or filters a category
+  (`--category`), as in the demo video (`docs/search-engine-demo.mp4`).
 - Integration tests that run both engines side by side on a real
   Elasticsearch (`make integration`), and a CI job that runs them against an
   Elasticsearch service container. The release workflow runs them too.
@@ -152,10 +165,6 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- The second Elasticsearch backend that came with #10
-  (`searchengine.elasticsearch`) is replaced by `searchengine.es_engine`: one
-  backend, the one with exact scores and the index checks above. The demo
-  video and its commands stay.
 - The SciFact benchmark script from #10 is replaced by `searchengine-bench`,
   which measures what it did and more. The script's first run, the one in
   the demo video, stays in `docs/scifact-benchmark.md`.
