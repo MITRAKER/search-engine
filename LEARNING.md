@@ -826,7 +826,7 @@ trade-offs:
 | Requests | built as plain data by `es_dsl`, and tested as data | built inside the class |
 | Answers | hits with highlights, facets, the total, "did you mean" | hits, category counts and explanations |
 | A category filter | a `post_filter`: the counts still cover every category | a `bool` filter in the query: the counts cover only the chosen one (exercise 4 below) |
-| Used by | `--engine es`, the web page, `searchengine-bench` | `--es-url` alone |
+| Used by | `--engine es`, the web page, `searchengine-bench` | `--es-url` alone, `scripts/benchmark_scifact.py` |
 
 Both make the same analyzer, the same BM25 and one shard, so they score
 alike. The live test of `ElasticsearchIndex` runs the golden cases of
@@ -955,6 +955,13 @@ slipping.
 - `scripts/make_trec_eval_golden.py`, which records trec_eval's own scores
   for 200 random rankings in `tests/data/trec_eval.json`. Our metrics must
   agree with every one of them.
+
+`scripts/benchmark_scifact.py` came first, with PR #10: a smaller benchmark
+of nDCG@10, Recall@10 and the time of each query for both engines, on BEIR's
+copy of SciFact. Its first run, on a Windows laptop, is the one in the demo
+video ([docs/scifact-benchmark.md](docs/scifact-benchmark.md)), and it agrees
+with the recorded run of `searchengine-bench` on quality: nDCG@10 is 0.6860
+for both engines in both.
 
 ### 5.1 How search quality is measured
 

@@ -143,9 +143,10 @@ and add the corpus once, or `--engine es`, whose index stays between runs.
 The bundled Compose service is for development on your own machine: it
 listens on localhost only.
 
-The benchmark table in the video is a first run on a Windows laptop
-([its report](docs/scifact-benchmark.md)). [Results on SciFact](#results-on-scifact)
-below has the full benchmark, which both runs agree with on quality.
+The benchmark table in the video is a first run on a Windows laptop, made
+with `scripts/benchmark_scifact.py` ([its report](docs/scifact-benchmark.md)).
+[Results on SciFact](#results-on-scifact) below has the full benchmark, which
+both runs agree with on quality.
 
 ### Benchmark
 
@@ -153,7 +154,12 @@ below has the full benchmark, which both runs agree with on quality.
 searchengine-bench                                 # quality and speed on 12 judged sample queries
 searchengine-bench --scifact datasets/scifact --download --engine both   # both engines on SciFact
 make scifact                                       # the same, failing if a quality score moved
+python -m scripts.benchmark_scifact datasets/beir/scifact --es-url http://127.0.0.1:9200   # the first script
 ```
+
+The first script reads BEIR's copy of SciFact (its download is in
+[its report](docs/scifact-benchmark.md)), and prints nDCG@10, Recall@10 and
+the time of each query for both engines, as JSON.
 
 ## Results on SciFact
 
@@ -248,7 +254,7 @@ searchengine/
   web_entry.py   starts searchengine-web, or says that it needs the web extra
   web/           searchengine-web: the JSON API (FastAPI) and the search page (static/)
   data/          25-document sample dataset, and 12 judged queries for it
-scripts/         JPL rule checker, golden-file recorders, release notes
+scripts/         first SciFact benchmark, JPL rule checker, golden-file recorders, release notes
 benchmarks/      the recorded SciFact report, which CI compares against
 tests/           unit, property-based, golden-file, integration and browser
                  tests (Elasticsearch as the oracle)

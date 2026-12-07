@@ -79,6 +79,9 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     quality score has moved by more than 0.0001 since a recorded report.
   - Elasticsearch systems run on a new index that is deleted afterwards, even
     when the run fails. An existing index is refused, not replaced.
+- From #10, `scripts/benchmark_scifact.py`: both engines on BEIR's copy of
+  SciFact (nDCG@10, Recall@10 and the time of each query), and its first run,
+  `docs/scifact-benchmark.md` and `docs/scifact-results.json`.
 - SciFact, the BEIR benchmark, as judged queries: `fetch_scifact` downloads
   it and checks the archive against a pinned SHA-256 before unpacking its
   three files, and `load_scifact_claims` reads the claims as queries and the
@@ -165,9 +168,6 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- The SciFact benchmark script from #10 is replaced by `searchengine-bench`,
-  which measures what it did and more. The script's first run, the one in
-  the demo video, stays in `docs/scifact-benchmark.md`.
 - BM25 scores (with `lucene_norms`, the default) are computed the way Lucene
   computes them: in 32-bit floats, rounded after every step. They now equal
   Elasticsearch's bit for bit, so documents that Elasticsearch scores equally
