@@ -55,6 +55,26 @@ def test_the_release_runs_the_integration_tests_too():
     assert 'REQUIRE_ES: "1"' in release
 
 
+def workflow_job(workflow: str, job: str) -> str:
+    """One job of a workflow, as text: from its name to the next job's."""
+    text = (ROOT / ".github" / "workflows" / workflow).read_text("utf-8")
+    after = text.split(f"\n  {job}:\n", 1)[1]
+    return re.split(r"\n  [a-z][a-z0-9_-]*:\n", after, maxsplit=1)[0]
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job"), [("ci.yml", "integration"), ("release.yml", "release")]
+)
+def test_the_live_tests_of_both_backends_cannot_be_skipped(workflow, job):
+    """REQUIRE_ES=1 turns a missing server into a failure for es_engine's live
+    tests, which default to localhost. The live tests of searchengine.elasticsearch
+    (tests/test_elasticsearch_backend.py) read only $ES_URL, and are skipped
+    without it, so the job must set it too, however redundant it looks."""
+    steps = workflow_job(workflow, job)
+    assert "ES_URL: http://localhost:9200" in steps
+    assert 'REQUIRE_ES: "1"' in steps
+
+
 def test_ci_fetches_every_file_of_the_page_from_the_wheel():
     """Hatchling leaves out what .gitignore names: a lost file must fail CI, not 404 later."""
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8")

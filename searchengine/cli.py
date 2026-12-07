@@ -19,9 +19,12 @@ from __future__ import annotations
 
 import argparse
 import html
+import json
 import sys
 from collections.abc import Iterable, Mapping, Sequence
+from http.client import HTTPException
 from typing import TYPE_CHECKING, Any, Final
+from urllib.error import URLError
 from urllib.parse import urlsplit
 
 from .datasets import SAMPLE, load_jsonl
@@ -48,7 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--engine",
         choices=["scratch", "es"],
-        help="scratch (the default), or es: Elasticsearch, in an index kept between runs",
+        help="scratch (the default without --es-url), or es: Elasticsearch, in an index "
+        "kept between runs",
     )
     parser.add_argument(
         "--data",
@@ -108,7 +112,7 @@ def _check_es_arguments(parser: argparse.ArgumentParser, args: argparse.Namespac
     if args.engine == "scratch" and used:
         parser.error(
             "--es-url, --index, --reindex, --category and --autocomplete need --engine es "
-            "(or, for a temporary index, --es-url without --engine)"
+            "(--category and --autocomplete also work with --es-url alone, on a temporary index)"
         )
     if args.engine == TEMPORARY_INDEX and (args.index is not None or args.reindex):
         parser.error(
@@ -120,7 +124,9 @@ def _check_es_arguments(parser: argparse.ArgumentParser, args: argparse.Namespac
         check_es_url(parser, args.es_url)
     if args.autocomplete and (args.category is not None or args.explain or args.fuzzy):
         parser.error("--autocomplete cannot be used with --category, --explain or --fuzzy")
-    if args.autocomplete and args.k > MAX_AUTOCOMPLETE:
+    # es_engine completes at most MAX_AUTOCOMPLETE titles. A temporary index,
+    # as in PR #10, takes any -k up to MAX_RESULTS.
+    if args.engine == "es" and args.autocomplete and args.k > MAX_AUTOCOMPLETE:
         parser.error(f"-k must be between 1 and {MAX_AUTOCOMPLETE} with --autocomplete")
 
 
@@ -139,9 +145,8 @@ def main(argv: Sequence[str] | None = None, *, es_client: Elasticsearch | None =
         if args.engine == "es":
             return _run_elasticsearch(args, options, es_client)
         if args.engine == TEMPORARY_INDEX:
-            _run_temporary_index(args)
-        else:
-            _run_scratch(args, options)
+            return _run_temporary_index(args)
+        _run_scratch(args, options)
     except (OSError, ValueError, TypeError) as error:
         # Bad input (a missing file, a malformed line, an overlong query) gets
         # a one-line message, not a traceback.
@@ -171,7 +176,38 @@ def _run_scratch(args: argparse.Namespace, options: SearchOptions) -> None:
                 print(f"      {terms:<24} idf={part.idf:.3f}  tf={part.tf:g}  -> {part.score:.3f}")
 
 
-def _run_temporary_index(args: argparse.Namespace) -> None:
+def _cannot_reach(url: str) -> int:
+    print(
+        f"searchengine: error: cannot reach Elasticsearch at {url}. "
+        "Start it with: docker compose up -d --wait",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def _run_temporary_index(args: argparse.Namespace) -> int:
+    """--es-url alone: a server that is not there, or is not Elasticsearch,
+    gets a one-line error, as with --engine es. main() reports the rest."""
+    try:
+        _search_temporary_index(args)
+    except URLError:
+        # Not an HTTP error: the backend turns those into OSError. So nothing
+        # answered at that address, or the TLS handshake failed.
+        return _cannot_reach(args.es_url)
+    except (HTTPException, KeyError, json.JSONDecodeError) as error:
+        # Something answered, but not as Elasticsearch does: another program
+        # on that port, or an answer without the fields the backend reads.
+        # repr() keeps what the server sent on one line, control characters
+        # and all.
+        print(
+            f"searchengine: error: {args.es_url} did not answer as Elasticsearch does: {error!r}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def _search_temporary_index(args: argparse.Namespace) -> None:
     """Load --data into a new index, search it, and delete it: --es-url alone."""
     with ElasticsearchIndex.temporary(args.es_url) as index:
         index.add_many(load_jsonl(args.data))
@@ -227,12 +263,7 @@ def _run_elasticsearch(
     try:
         _use_elasticsearch(engine, args, options)
     except TransportConnectionError:
-        print(
-            f"searchengine: error: cannot reach Elasticsearch at {url}. "
-            "Start it with: docker compose up -d --wait",
-            file=sys.stderr,
-        )
-        return 1
+        return _cannot_reach(url)
     except (ApiError, TransportError, es_engine.IndexingError) as error:
         # TransportError: a timeout, or an answer that is not JSON.
         print(f"searchengine: error: Elasticsearch: {error}", file=sys.stderr)

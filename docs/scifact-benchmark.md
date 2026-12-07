@@ -38,7 +38,10 @@ judgments.
   median and the nearest-rank p95 over all measured queries.
 
 This was one local run on Windows 11, an Intel Core Ultra 9 285H, Python 3.12.11,
-and a single-node Docker Elasticsearch 9.5.5 with a 1 GiB JVM heap.
+and a single-node Docker Elasticsearch 9.5.5 with a 1 GiB JVM heap. The equal
+aggregate scores measure retrieval quality on this split. Query-level score
+parity is checked separately against the committed Elasticsearch fixture
+(`tests/data/es_parity.json`).
 
 ## How it compares with the recorded run
 

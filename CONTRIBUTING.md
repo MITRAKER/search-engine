@@ -60,8 +60,9 @@ failing parity test pass. Record it again only when what goes into it
 changes: the corpus or the cases in `scripts/make_parity_golden.py`, the
 Elasticsearch version, or the index settings and queries in
 `searchengine/es_dsl.py`, which the script uses. If you change our analyzer,
-first change its Elasticsearch copy, `analysis_settings()` in that file, to
-match. If you change the scoring on purpose so that it departs from
+first change its two Elasticsearch copies to match: `analysis_settings()` in
+that file, and `index_definition()` in `searchengine/elasticsearch.py` (a
+test checks that the two agree). If you change the scoring on purpose so that it departs from
 Elasticsearch, the parity tests should fail, and the difference needs a
 documented reason.
 
@@ -90,9 +91,15 @@ to both engines and compares the answers, down to the words each one
 marks. Without a server these tests are skipped. CI runs them in their own
 job, with `REQUIRE_ES=1`, which turns a missing server into a failure.
 
+The two live tests of `searchengine.elasticsearch`, in
+`tests/test_elasticsearch_backend.py`, read only `$ES_URL`: without it they
+are skipped, even with `REQUIRE_ES=1`. So `make integration` sets it to
+http://localhost:9200 when it is not set, and CI and the release workflow
+set it too.
+
 ```bash
 docker compose up -d --wait   # Elasticsearch on localhost:9200, or set ES_URL
-make integration              # REQUIRE_ES=1 pytest -m integration
+make integration              # REQUIRE_ES=1 pytest -m integration, with ES_URL set
 ```
 
 To move to a new Elasticsearch version, change the image in

@@ -22,8 +22,9 @@ from searchengine import Hit, InvertedIndex, SearchOptions, analyze_tokens
 from searchengine.benchmark import ES_SYSTEMS, SCRATCH_SYSTEMS, load_collection, run_benchmark
 from searchengine.cli import main
 from searchengine.datasets import load_jsonl
+from searchengine.elasticsearch import ElasticsearchIndex
 from searchengine.es_dsl import ANALYZER, flat_settings
-from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError
+from searchengine.es_engine import ElasticsearchEngine, EsHit, IndexingError, default_url
 from searchengine.index import MAX_RESULTS
 from searchengine.scoring import float32
 from tests.fake_es import BAD_LINES, GOOD_LINE, engine_mappings, engine_settings
@@ -569,3 +570,37 @@ def test_the_benchmark_refuses_an_index_that_already_exists(engines):
     with pytest.raises(ValueError, match="already exists"):
         run_benchmark(load_collection(None), ES_SYSTEMS, es=taken)
     assert es.count() == 25  # untouched
+
+
+# ---------- the lighter backend: searchengine.elasticsearch ----------
+
+
+def test_the_lighter_backend_gives_the_golden_scores_exactly(client):
+    """tests/test_elasticsearch_backend.py runs the golden cases through
+    ElasticsearchIndex too, to within a relative 1e-6 and in any order. In
+    fact it gets the recorded numbers themselves, in the recorded order, and
+    deletes its temporary index afterwards."""
+    with ElasticsearchIndex.temporary(default_url()) as lighter:
+        lighter.add_many(GOLDEN["corpus"])
+        for case in GOLDEN["cases"]:
+            weights, mode = case["weights"], case["mode"]
+            hits = lighter.search(case["query"], mode=mode, k=MAX_RESULTS, field_weights=weights)
+            assert [[hit.doc_id, hit.score] for hit in hits.hits] == case["hits"], case["query"]
+    assert not client.indices.exists(index=lighter.path.removeprefix("/"))
+
+
+def test_the_demo_commands_search_a_temporary_index_each_time(client, capsys):
+    """The README's demo: --es-url alone loads the sample data into a new
+    index, answers from it, and deletes it."""
+    url = default_url()
+    before = set(client.indices.get(index="searchengine-*"))
+    assert main(["--es-url", url, "-k", "1", "inverted index"]) == 0
+    first, categories = capsys.readouterr().out.splitlines()
+    assert first.startswith("1. [")
+    assert first.endswith("] Inverted index  (id=1)")
+    assert categories.startswith("Categories: ")
+    assert main(["--es-url", url, "--autocomplete", "inverted ind"]) == 0
+    assert capsys.readouterr().out == "Inverted index  (id=1)\n"
+    assert main(["--es-url", url, "--category", "indexing", "index"]) == 0
+    assert capsys.readouterr().out.endswith("] Inverted index  (id=1)\nCategories: indexing (1)\n")
+    assert set(client.indices.get(index="searchengine-*")) == before

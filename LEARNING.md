@@ -585,8 +585,8 @@ them fairly on a real benchmark.
 - Tests in three layers (see 4.5), including a CI job that starts a real
   Elasticsearch and runs both engines side by side.
 - `searchengine/elasticsearch.py`, a second and lighter way to reach
-  Elasticsearch, which came first (with PR #10) and runs the demo video's
-  commands: see 4.6.
+  Elasticsearch, which reached main first (with PR #10) and runs the demo
+  video's commands: see 4.6.
 
 The `elasticsearch` package is optional: `pip install -e ".[es]"`. The
 from-scratch engine still needs nothing outside the standard library.
@@ -819,18 +819,24 @@ way. It came with PR #10, before `es_engine` was merged, and it is the
 backend of the demo video. Putting the two side by side is a lesson in
 trade-offs:
 
-| | `es_engine.ElasticsearchEngine` | `elasticsearch.ElasticsearchIndex` |
+| | `ElasticsearchEngine` (`searchengine/es_engine.py`) | `ElasticsearchIndex` (`searchengine/elasticsearch.py`) |
 |---|---|---|
 | HTTP | the official `elasticsearch` client, an optional extra | `urllib`, from the standard library |
-| The index | one that stays between runs, checked against a fingerprint before it is reused | the one you name, or `temporary()`: a new index with a random name, deleted afterwards |
-| Requests | built as plain data by `es_dsl`, and tested as data | built inside the class |
+| The index | one that `--engine es` and the web page keep between runs, checked against a fingerprint before it is reused (`searchengine-bench` makes a new one and deletes it) | the one you name, or `temporary()`: a new index with a random name, deleted afterwards |
+| Requests | built as plain data by `es_dsl`, and tested as data | built in the same module as the HTTP calls, and tested through the requests sent |
 | Answers | hits with highlights, facets, the total, "did you mean" | hits, category counts and explanations |
 | A category filter | a `post_filter`: the counts still cover every category | a `bool` filter in the query: the counts cover only the chosen one (exercise 4 below) |
 | Used by | `--engine es`, the web page, `searchengine-bench` | `--es-url` alone, `scripts/benchmark_scifact.py` |
 
 Both make the same analyzer, the same BM25 and one shard, so they score
-alike. The live test of `ElasticsearchIndex` runs the golden cases of
-chapter 2 through it, and gets the recorded scores back exactly.
+alike. A unit test checks that the two indexes have the same analyzer
+steps and the same BM25 parameters, and a live test runs the golden cases
+of chapter 2 through `ElasticsearchIndex` and gets the recorded scores
+back exactly, in the same order. (Codex's own live test allows a relative
+difference of 1e-6.) PR #10 recorded the golden file in an index made by
+`index_definition()`. It is now recorded with `es_dsl`'s definitions
+(4.5), which make the same analyzer and the same BM25: the live test above
+shows that the scores are the same either way.
 
 **Why a temporary index?** Each run starts from nothing, so no index left by
 an earlier run, with older data or other settings, can change the answer.
@@ -851,6 +857,17 @@ most 500 documents or 16 MiB, whichever comes first, and refuses a single
 document bigger than that. Memory stays bounded whatever the file's size,
 and no request is larger than Elasticsearch accepts (100 MB by default).
 
+**A server that is not there, or is not Elasticsearch.** `urllib` reports
+the first as a `URLError`, which is an `OSError`. Another program on the
+port, one that does not speak HTTP, makes it raise
+`http.client.HTTPException`, which is not an `OSError`, so a handler for
+`OSError` alone lets it through as a traceback. An answer that is not JSON
+raises `json.JSONDecodeError`, and one that is JSON but not Elasticsearch's
+fails only where the backend reads a field it lacks, as a `KeyError`. The
+command line catches all of them around the backend and prints one line, as
+it does with `--engine es`: "cannot reach Elasticsearch at …", or "… did
+not answer as Elasticsearch does".
+
 **Testing it without a server.** Its tests replace `urlopen` with a function
 that records each request and hands back a canned answer (pytest's
 `monkeypatch`). That is the fake-client layer of 4.5 one level lower: a
@@ -867,7 +884,7 @@ searchengine --engine es --category ranking "bm25"
 searchengine --engine es --explain "bm25 ranking"
 searchengine --engine es "elastisearch"     # did you mean, from the term suggester
 searchengine --es-url http://localhost:9200 --autocomplete "inverted ind"   # a temporary index (4.6)
-pytest -m integration                       # both engines side by side
+make integration                            # both engines side by side, and both backends
 ```
 
 ### Interview questions you can now answer
@@ -956,12 +973,12 @@ slipping.
   for 200 random rankings in `tests/data/trec_eval.json`. Our metrics must
   agree with every one of them.
 
-`scripts/benchmark_scifact.py` came first, with PR #10: a smaller benchmark
-of nDCG@10, Recall@10 and the time of each query for both engines, on BEIR's
-copy of SciFact. Its first run, on a Windows laptop, is the one in the demo
-video ([docs/scifact-benchmark.md](docs/scifact-benchmark.md)), and it agrees
-with the recorded run of `searchengine-bench` on quality: nDCG@10 is 0.6860
-for both engines in both.
+`scripts/benchmark_scifact.py` reached main first, with PR #10: a smaller
+benchmark of nDCG@10, Recall@10 and the time of each query for both engines,
+on BEIR's copy of SciFact. Its first run, on a Windows laptop, is the one in
+the demo video ([docs/scifact-benchmark.md](docs/scifact-benchmark.md)), and
+it agrees with the recorded run of `searchengine-bench` on quality: nDCG@10
+is 0.6860 for both engines in both.
 
 ### 5.1 How search quality is measured
 

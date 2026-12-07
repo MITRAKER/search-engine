@@ -145,8 +145,12 @@ listens on localhost only.
 
 The benchmark table in the video is a first run on a Windows laptop, made
 with `scripts/benchmark_scifact.py` ([its report](docs/scifact-benchmark.md)).
+There, both engines reached **0.6860 nDCG@10** and **0.8164 Recall@10** on
+the 300 judged SciFact queries, and the median query took **42.88 ms** from
+scratch and **27.88 ms** with Elasticsearch.
 [Results on SciFact](#results-on-scifact) below has the full benchmark, which
-both runs agree with on quality.
+both runs agree with on quality. Their times do not compare: the report says
+why.
 
 ### Benchmark
 
@@ -158,8 +162,9 @@ python -m scripts.benchmark_scifact datasets/beir/scifact --es-url http://127.0.
 ```
 
 The first script reads BEIR's copy of SciFact (its download is in
-[its report](docs/scifact-benchmark.md)), and prints nDCG@10, Recall@10 and
-the time of each query for both engines, as JSON.
+[its report](docs/scifact-benchmark.md)), and prints, for both engines,
+nDCG@10, Recall@10, the median and 95th percentile of the query times, and
+the time to build the index, as JSON.
 
 ## Results on SciFact
 

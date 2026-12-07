@@ -49,12 +49,16 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   body with weighted `combined_fields` (`multi_match` for phrases and fuzzy
   queries), filters and counts categories, explains scores, and completes
   titles (`search_as_you_type`). `ElasticsearchIndex.temporary()` makes an
-  index of its own and deletes it afterwards. Its live tests run the golden
-  cases and get the same scores.
+  index of its own and deletes it afterwards. Live tests run the golden
+  cases through it and get the same scores, in the same order, and a unit
+  test checks that its index has the same analyzer steps and BM25
+  parameters as `es_dsl`'s.
 - From #10, `searchengine --es-url URL` without `--engine`: each run loads
   `--data` into a temporary index with `searchengine.elasticsearch`, then
   searches it, completes titles (`--autocomplete`) or filters a category
-  (`--category`), as in the demo video (`docs/search-engine-demo.mp4`).
+  (`--category`), as in the demo video (`docs/search-engine-demo.mp4`). A
+  server that is not there, or does not answer as Elasticsearch does, gets
+  a one-line error, as with `--engine es`.
 - Integration tests that run both engines side by side on a real
   Elasticsearch (`make integration`), and a CI job that runs them against an
   Elasticsearch service container. The release workflow runs them too.
@@ -115,7 +119,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     them gets a 422 answer that lists the problems; any other page past the
     first 1,000 results gets a 400.
   - `searchengine-web --es` serves Elasticsearch too, at `--es-url` or
-    `$ES_URL`, and fills its index on the first run, as `searchengine` does.
+    `$ES_URL`, and fills its index on the first run, as
+    `searchengine --engine es` does.
     `--data` and `--scifact` choose the documents. `--host` and
     `--allowed-host` take IPv6 addresses too, and a malformed
     `--allowed-host` wildcard is a usage error. Without the web extra, the

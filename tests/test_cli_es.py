@@ -1,11 +1,17 @@
 """The command line with --engine es, against a fake Elasticsearch client.
 
 (--es-url without --engine uses searchengine.elasticsearch instead: see
-tests/test_elasticsearch_backend.py. The checks of the arguments are shared,
+tests/test_elasticsearch_backend.py, and the tests at the end of this file,
+which check what the command sends it, and the errors for a server that is
+not there or is not Elasticsearch. The checks of the arguments are shared,
 so some tests here try both.)
 """
 
+import json
 import sys
+from http.client import BadStatusLine
+from io import BytesIO
+from urllib.error import URLError
 
 import pytest
 from elastic_transport import ConnectionError as TransportConnectionError
@@ -273,7 +279,6 @@ def test_a_bad_prefix_fails_before_the_index_is_touched(capsys):
         ["--autocomplete", "--category", "web"],
         ["--autocomplete", "--explain"],
         ["--autocomplete", "--fuzzy"],
-        ["--autocomplete", "-k", "21"],
     ],
 )
 @pytest.mark.parametrize("engine", [["--engine", "es"], []])  # [] is a temporary index
@@ -282,6 +287,14 @@ def test_autocomplete_refuses_what_it_cannot_do(capsys, arguments, engine):
         main([*engine, "--es-url", URL, *arguments, "x"])
     assert exit_info.value.code == 2
     assert "--autocomplete" in capsys.readouterr().err
+
+
+def test_autocomplete_with_the_es_engine_completes_at_most_20_titles(capsys):
+    """A temporary index takes more, as in PR #10: see test_es_url_alone_completes_titles."""
+    with pytest.raises(SystemExit) as exit_info:
+        main(["--engine", "es", "--autocomplete", "-k", "21", "x"])
+    assert exit_info.value.code == 2
+    assert "-k must be between 1 and 20 with --autocomplete" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -305,3 +318,101 @@ def test_bad_es_urls_are_refused(capsys, url, engine):
         main([*engine, "--es-url", url, "x"])
     assert exit_info.value.code == 2
     assert "--es-url must" in capsys.readouterr().err
+
+
+# ---------- --es-url alone: a temporary index, through searchengine.elasticsearch ----------
+
+OTHER_URL = "http://127.0.0.1:9201"
+# The answers to a temporary index's steps, when all goes well (the search aside).
+CREATED: dict[str, object] = {}
+LOADED: dict[str, object] = {"errors": False}
+REFRESHED: dict[str, object] = {}
+DELETED: dict[str, object] = {}
+
+
+@pytest.fixture
+def http(monkeypatch):
+    """searchengine.elasticsearch's urlopen. Each request is kept as (method,
+    URL, body) and gets the next answer: JSON, raw bytes, or an exception."""
+    sent: list[tuple[str, str, str]] = []
+    answers: list[object] = []
+
+    def urlopen(request, *, timeout):
+        sent.append((request.get_method(), request.full_url, (request.data or b"").decode()))
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return BytesIO(answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+
+    monkeypatch.setattr("searchengine.elasticsearch.urlopen", urlopen)
+    return sent, answers
+
+
+def test_es_url_alone_sends_every_option_to_a_temporary_index_there(http, capsys, tmp_path):
+    sent, answers = http
+    data = tmp_path / "notes.jsonl"
+    data.write_text('{"id": "n1", "title": "Notes", "body": "x", "category": "web"}\n', "utf-8")
+    hit = {"_id": "n1", "_score": 2.5, "_source": {"title": "Notes"}}
+    explained = {**hit, "_explanation": {"description": "sum of:"}}
+    counts = {"categories": {"buckets": [{"key": "web", "doc_count": 1}]}}
+    found = {"hits": {"hits": [explained]}, "aggregations": counts}
+    answers.extend([CREATED, LOADED, REFRESHED, found, DELETED])
+    options = ["--mode", "and", "--fuzzy", "--category", "web", "--explain", "-k", "7"]
+    assert main(["--es-url", OTHER_URL, "--data", str(data), *options, "x"]) == 0
+    index = sent[0][1]
+    assert index.startswith(f"{OTHER_URL}/searchengine-")
+    urls = [index, f"{index}/_bulk", f"{index}/_refresh", f"{index}/_search", index]
+    assert [(method, url) for method, url, _ in sent] == list(
+        zip(["PUT", "POST", "POST", "POST", "DELETE"], urls, strict=True)
+    )
+    assert sent[1][2].startswith('{"create": {"_id": "n1"}}\n')  # the documents of --data
+    search = json.loads(sent[3][2])
+    assert (search["size"], search["explain"]) == (7, True)
+    assert search["query"]["bool"]["filter"] == {"term": {"category": "web"}}
+    words = search["query"]["bool"]["must"]["multi_match"]
+    assert (words["operator"], words["fuzziness"]) == ("and", "AUTO")
+    assert capsys.readouterr().out == (
+        "1. [ 2.500] Notes  (id=n1)\n      sum of:\nCategories: web (1)\n"
+    )
+
+
+def test_es_url_alone_completes_titles(http, capsys):
+    sent, answers = http
+    answers.extend([CREATED, LOADED, REFRESHED, {"hits": {"hits": [TITLE_HIT]}}, DELETED])
+    # More than --engine es's 20 titles: PR #10 took any -k up to 1,000.
+    assert main(["--es-url", OTHER_URL, "--autocomplete", "-k", "21", "inverted ind"]) == 0
+    assert capsys.readouterr().out == "Inverted index  (id=1)\n"
+    assert all(url.startswith(f"{OTHER_URL}/searchengine-") for _, url, _ in sent)
+    assert len(sent[1][2].splitlines()) == 2 * 25  # the sample data
+    search = json.loads(sent[3][2])
+    assert search["size"] == 21
+    assert search["query"]["multi_match"]["type"] == "bool_prefix"
+
+
+def test_es_url_alone_names_a_server_that_is_not_there(http, capsys):
+    _, answers = http
+    answers.append(URLError(ConnectionRefusedError(111, "Connection refused")))
+    assert main(["--es-url", "http://localhost:1", "x"]) == 1
+    assert capsys.readouterr().err == (
+        "searchengine: error: cannot reach Elasticsearch at http://localhost:1. "
+        "Start it with: docker compose up -d --wait\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("replies", "reason"),
+    [
+        # http.client keeps the line's end: repr() keeps the message on one line.
+        ([BadStatusLine("Not HTTP\r\n")], r"BadStatusLine('Not HTTP\r\n')"),
+        ([b"<html></html>"], "JSONDecodeError('Expecting value: line 1 column 1 (char 0)')"),
+        ([CREATED, {}, DELETED], "KeyError('errors')"),  # a load answer without "errors"
+    ],
+)
+def test_es_url_alone_names_a_server_that_is_not_elasticsearch(http, capsys, replies, reason):
+    _, answers = http
+    answers.extend(replies)
+    assert main(["--es-url", OTHER_URL, "x"]) == 1
+    assert capsys.readouterr().err == (
+        f"searchengine: error: {OTHER_URL} did not answer as Elasticsearch does: {reason}\n"
+    )
+    assert answers == []  # after a failed load, the index was deleted too

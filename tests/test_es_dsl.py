@@ -12,6 +12,7 @@ import pytest
 
 from searchengine import ENGLISH_STOPWORDS, SearchOptions
 from searchengine.analyzer import MAX_TOKEN_LENGTH
+from searchengine.elasticsearch import index_definition
 from searchengine.es_dsl import (
     ANALYZER,
     BEST_FIELDS_TIE_BREAKER,
@@ -68,6 +69,30 @@ def test_the_analyzer_has_the_same_steps_as_ours():
     filters = analysis["filter"]
     assert filters["max_token_length"] == {"type": "length", "max": MAX_TOKEN_LENGTH}
     assert filters["lucene_english_stop"]["stopwords"] == sorted(ENGLISH_STOPWORDS)
+
+
+def resolved(analysis: dict[str, Any], analyzer: str) -> tuple[object, list[object]]:
+    """An analyzer's tokenizer and filters as definitions, whatever their names.
+    A built-in filter, such as lowercase, stays a name."""
+    steps = analysis["analyzer"][analyzer]
+    filters = [analysis["filter"].get(step, step) for step in steps["filter"]]
+    return analysis["tokenizer"][steps["tokenizer"]], filters
+
+
+def test_the_lighter_backend_makes_an_index_that_scores_alike():
+    """searchengine.elasticsearch keeps its own copy of the index settings
+    (see CONTRIBUTING.md). Its analyzer, under other names, must have the
+    same steps. It sets no BM25 parameters, so it gets Elasticsearch's
+    defaults, k1 = 1.2 and b = 0.75, which must stay es_dsl's too."""
+    lighter = index_definition()
+    settings = lighter["settings"]
+    assert resolved(settings["analysis"], "scratch") == resolved(analysis_settings(), ANALYZER)
+    fields = lighter["mappings"]["properties"]
+    assert fields["title"]["analyzer"] == fields["body"]["analyzer"] == "scratch"
+    assert "similarity" not in settings
+    ours = index_settings()
+    assert ours["similarity"]["default"] == {"type": "BM25", "k1": 1.2, "b": 0.75}
+    assert settings["number_of_shards"] == ours["number_of_shards"] == 1
 
 
 def test_spelling_and_autocomplete_analyzers_skip_steps():

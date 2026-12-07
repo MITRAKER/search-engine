@@ -38,7 +38,7 @@ class SearchResult:
 
 
 def index_definition() -> dict[str, Any]:
-    """The tokenizer and filter chain also used to create the parity fixture."""
+    """The same tokenizer and filter chain as ``es_dsl.analysis_settings()``."""
     analysis = {
         "tokenizer": {"words": {"type": "pattern", "pattern": r"[^\p{L}\p{M}\p{N}]+"}},
         "filter": {
