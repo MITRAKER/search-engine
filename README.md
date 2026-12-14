@@ -43,6 +43,13 @@ claims.
 | Evaluation | nDCG, MRR, precision, recall and MAP as trec_eval defines them, a significance test, latency percentiles | the same benchmark, through a lean ranking request |
 | Web | a search page and a JSON API over both engines (FastAPI), with a view that compares their rankings | |
 
+A second, lighter Elasticsearch backend, `searchengine.elasticsearch`, needs
+nothing outside the standard library. `searchengine --es-url URL` without
+`--engine` uses it, as the [demo](#demo) shows: each run loads the data into a
+temporary index. It has weighted `combined_fields`, phrases, fuzzy search,
+title autocomplete, category counts and filters, and Lucene's score
+explanations.
+
 ## Quick start
 
 ### From scratch
@@ -129,14 +136,21 @@ searchengine --es-url http://127.0.0.1:9200 --autocomplete "inverted ind"
 searchengine --es-url http://127.0.0.1:9200 --category indexing "index"
 ```
 
-`--es-url` picks the Elasticsearch to use, like `--engine es` with `$ES_URL`.
-The first run creates the `searchengine` index and fills it from `--data`;
-later runs reuse it, and `--reindex` rebuilds it. The bundled Compose service
-is for development on your own machine: it listens on localhost only.
+These commands use `searchengine.elasticsearch`: each run indexes the
+selected JSON Lines file in a temporary index, and deletes it afterwards. For
+repeated requests, use `ElasticsearchIndex` from `searchengine.elasticsearch`
+and add the corpus once, or `--engine es`, whose index stays between runs.
+The bundled Compose service is for development on your own machine: it
+listens on localhost only.
 
-The benchmark table in the video is a first run on a Windows laptop
-([its report](docs/scifact-benchmark.md)). [Results on SciFact](#results-on-scifact)
-below has the full benchmark, which both runs agree with on quality.
+The benchmark table in the video is a first run on a Windows laptop, made
+with `scripts/benchmark_scifact.py` ([its report](docs/scifact-benchmark.md)).
+There, both engines reached **0.6860 nDCG@10** and **0.8164 Recall@10** on
+the 300 judged SciFact queries, and the median query took **42.88 ms** from
+scratch and **27.88 ms** with Elasticsearch.
+[Results on SciFact](#results-on-scifact) below has the full benchmark, which
+both runs agree with on quality. Their times do not compare: the report says
+why.
 
 ### Benchmark
 
@@ -144,7 +158,13 @@ below has the full benchmark, which both runs agree with on quality.
 searchengine-bench                                 # quality and speed on 12 judged sample queries
 searchengine-bench --scifact datasets/scifact --download --engine both   # both engines on SciFact
 make scifact                                       # the same, failing if a quality score moved
+python -m scripts.benchmark_scifact datasets/beir/scifact --es-url http://127.0.0.1:9200   # the first script
 ```
+
+The first script reads BEIR's copy of SciFact (its download is in
+[its report](docs/scifact-benchmark.md)), and prints, for both engines,
+nDCG@10, Recall@10, the median and 95th percentile of the query times, and
+the time to build the index, as JSON.
 
 ## Results on SciFact
 
@@ -232,13 +252,14 @@ searchengine/
   benchmark.py   searchengine-bench: quality and speed of each system
   es_dsl.py      Elasticsearch settings and queries, built as plain data
   es_engine.py   the same engine on Elasticsearch
+  elasticsearch.py  a lighter Elasticsearch backend: a temporary index, no dependency
   highlight.py   snippets, and the matching words marked
   autocomplete.py  title autocomplete
   cli.py         command line, for both engines
   web_entry.py   starts searchengine-web, or says that it needs the web extra
   web/           searchengine-web: the JSON API (FastAPI) and the search page (static/)
   data/          25-document sample dataset, and 12 judged queries for it
-scripts/         JPL rule checker, golden-file recorders, release notes
+scripts/         first SciFact benchmark, JPL rule checker, golden-file recorders, release notes
 benchmarks/      the recorded SciFact report, which CI compares against
 tests/           unit, property-based, golden-file, integration and browser
                  tests (Elasticsearch as the oracle)

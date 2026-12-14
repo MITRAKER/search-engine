@@ -4,6 +4,11 @@ The integration tests need a running Elasticsearch (``docker compose up -d
 --wait``) at $ES_URL, default http://localhost:9200. Without one they are
 skipped, unless REQUIRE_ES=1 is set, as in CI, where a missing server is a
 failure.
+
+The two live tests in tests/test_elasticsearch_backend.py do not come here:
+they read $ES_URL themselves, with no default, and are skipped without it,
+whatever REQUIRE_ES says. ``make integration``, CI and the release workflow
+set it.
 """
 
 from __future__ import annotations

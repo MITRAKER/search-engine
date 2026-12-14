@@ -33,8 +33,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - Every request is built as plain data by `searchengine.es_dsl`, so it can
     be tested without a server.
 - `searchengine --engine es`, with `--index`, `--reindex`, `--category` and
-  `--autocomplete`. `--es-url URL` chooses Elasticsearch at that URL (or
-  `$ES_URL`), so the commands of the demo video run as they are.
+  `--autocomplete`. `--es-url URL` chooses Elasticsearch at that URL instead
+  of `$ES_URL`, and TF-IDF is refused, as a usage error.
   It checks the query, and with `--reindex` every document of the data file,
   before it touches the index: also for field names and categories that
   Elasticsearch would refuse, text that UTF-8 cannot encode, and documents
@@ -42,6 +42,25 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   timeout, can still fail a `--reindex` after the old index is deleted. It
   deletes a half-built index on an error or on Ctrl-C. Errors, timeouts
   included, are one-line messages.
+- From #10, `searchengine.elasticsearch`: a second, lighter Elasticsearch
+  backend that needs only the standard library. `ElasticsearchIndex` makes an
+  index with the same analyzer, loads documents in bulk requests of at most
+  500 documents and 16 MiB (a duplicate id is an error), searches title and
+  body with weighted `combined_fields` (`multi_match` for phrases and fuzzy
+  queries), filters and counts categories, explains scores, and completes
+  titles (`search_as_you_type`). `ElasticsearchIndex.temporary()` makes an
+  index of its own and deletes it afterwards. Live tests run the golden
+  cases through it and get the same scores, in the same order, and a unit
+  test checks that its index has the same analyzer steps, title and body
+  mappings, and BM25 parameters as `es_dsl`'s.
+- From #10, `searchengine --es-url URL` without `--engine`: each run loads
+  `--data` into a temporary index with `searchengine.elasticsearch`, then
+  searches it, completes titles (`--autocomplete`) or filters a category
+  (`--category`), as in the demo video (`docs/search-engine-demo.mp4`). The
+  documents and the query are checked before the first request. A server
+  that is not there, or does not answer as Elasticsearch does, then gets a
+  one-line error that names the URL, as with `--engine es`; only a refused
+  connection gets the hint to start Elasticsearch.
 - Integration tests that run both engines side by side on a real
   Elasticsearch (`make integration`), and a CI job that runs them against an
   Elasticsearch service container. The release workflow runs them too.
@@ -66,6 +85,10 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     quality score has moved by more than 0.0001 since a recorded report.
   - Elasticsearch systems run on a new index that is deleted afterwards, even
     when the run fails. An existing index is refused, not replaced.
+- From #10, `scripts/benchmark_scifact.py`: both engines on BEIR's copy of
+  SciFact (nDCG@10, Recall@10, and the median and 95th percentile of the
+  query times), and its first run, `docs/scifact-benchmark.md` and
+  `docs/scifact-results.json`.
 - SciFact, the BEIR benchmark, as judged queries: `fetch_scifact` downloads
   it and checks the archive against a pinned SHA-256 before unpacking its
   three files, and `load_scifact_claims` reads the claims as queries and the
@@ -99,7 +122,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     them gets a 422 answer that lists the problems; any other page past the
     first 1,000 results gets a 400.
   - `searchengine-web --es` serves Elasticsearch too, at `--es-url` or
-    `$ES_URL`, and fills its index on the first run, as `searchengine` does.
+    `$ES_URL`, and fills its index on the first run, as
+    `searchengine --engine es` does.
     `--data` and `--scifact` choose the documents. `--host` and
     `--allowed-host` take IPv6 addresses too, and a malformed
     `--allowed-host` wildcard is a usage error. Without the web extra, the
@@ -154,13 +178,6 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- The second Elasticsearch backend that came with #10
-  (`searchengine.elasticsearch`) is replaced by `searchengine.es_engine`: one
-  backend, the one with exact scores and the index checks above. The demo
-  video and its commands stay.
-- The SciFact benchmark script from #10 is replaced by `searchengine-bench`,
-  which measures what it did and more. The script's first run, the one in
-  the demo video, stays in `docs/scifact-benchmark.md`.
 - BM25 scores (with `lucene_norms`, the default) are computed the way Lucene
   computes them: in 32-bit floats, rounded after every step. They now equal
   Elasticsearch's bit for bit, so documents that Elasticsearch scores equally
@@ -227,6 +244,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of the longest words: it is now 16,385 characters.
 - Indexing and fuzzy search no longer check every token and every candidate
   word again, which had made them up to 10% slower.
+- `--es-url`, in `searchengine` and `searchengine-web`, refuses a URL that
+  is not ASCII or holds a space or a control character, as a usage error.
+  `urlsplit` let such a URL through, and `http.client` refused it only when
+  it sent the first request. (A host name outside ASCII has an ASCII form
+  that starts with `xn--`.)
 
 ## [0.1.0] - 2026-11-17
 
