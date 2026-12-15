@@ -29,6 +29,9 @@ claims.
 > what was built, why, the concepts and math behind it, interview questions
 > and exercises.
 
+> **Why it's built this way:** [the story behind the build](#the-story-behind-the-build)
+> covers the thinking, the tools I chose and the ones I passed on, and what I learned.
+
 ## Features
 
 | | From scratch (`searchengine`) | Elasticsearch (`searchengine.es_engine`) |
@@ -267,6 +270,86 @@ docs/            coding standard, first benchmark run, demo video, screenshots
 Dockerfile       the search page in a container, without root rights
 docker-compose.yml   Elasticsearch for development, pinned by digest; the page with --profile web
 ```
+
+## The story behind the build
+
+### Why I built it
+
+Every search box I use is backed by something like Elasticsearch, and I
+treated it as a black box: documents in, ranked results out. I wanted to know
+what happens in between, and whether I really understood it. So I set myself
+a test I couldn't fake: build the engine from first principles, build it again
+on Elasticsearch, and check that the two agree, score for score.
+
+### How I thought about it
+
+**Pure Python first, Elasticsearch second.** Using no libraries forced me to
+understand every piece (tokenizer, stemmer, inverted index, BM25), and gave
+me something to compare Elasticsearch with. Then I made Elasticsearch behave
+like my engine, so any difference would be a bug in my understanding or a
+documented design choice, never a mystery.
+
+The milestones were setup, the from-scratch engine, the engineering
+standards, Elasticsearch, a benchmark on a real dataset, and a web page over
+both engines. Each has a chapter in [LEARNING.md](LEARNING.md), and every
+claim in it is backed by a test.
+
+### The tools I chose, and the ones I didn't
+
+| Need | I chose | I passed on | Why |
+|---|---|---|---|
+| The engine | Pure Python, standard library only | Starting with a search library | Building it myself is the point. The from-scratch engine still needs nothing outside the standard library |
+| Ranking | BM25F (BM25 over weighted fields) | TF-IDF alone | BM25 saturates term frequency and normalizes for document length. On SciFact it beat TF-IDF clearly (nDCG@10 0.686 against 0.652, p = 0.0003), and I kept TF-IDF to show it |
+| The real engine | Elasticsearch, one shard, a custom analyzer matching mine, `combined_fields` for BM25F | Elasticsearch's default analyzer and scoring | Only identical analysis and scoring make a bit-for-bit comparison possible |
+| Data files | JSON Lines | One big JSON array | Read line by line, so a large file never has to fit in memory; Elasticsearch's bulk API uses the same idea |
+| Benchmark | SciFact from BEIR (5,183 abstracts, 300 claims), nDCG@10, recall, MRR, MAP, latency percentiles | My own toy queries | A public benchmark with human judgments is a claim others can check. My metrics are checked against trec_eval's definitions |
+| Is a difference real? | A paired randomization test | Eyeballing means | A 0.006 difference in nDCG could be luck. The test says which differences are |
+| Web | FastAPI and one HTML page with no framework and no build step | A frontend framework | The page is small. No build step means nothing to keep up to date, and text is inserted as text, never as HTML |
+| HTTP to Elasticsearch | Both the official client (optional extra) and a lighter `urllib` backend | Only one | Each has a place, and comparing them side by side is a lesson in trade-offs that LEARNING.md writes up |
+
+### Trade-offs I accepted
+
+- **A few differences are by design, and listed.** For typos, my engine
+  corrects each word to the closest known word and then searches (what web
+  search does); Elasticsearch expands each word to every nearby term and
+  scores them all (what Lucene's `FuzzyQuery` does). Neither is wrong.
+- **Pure Python is slower.** Elasticsearch answers in 5.6 ms at the median
+  against 9.6 ms for mine. Speed depends on the machine; quality does not, so
+  CI holds the quality numbers fixed and reports the times.
+- **Matching Lucene exactly took real work.** It stores document lengths in
+  one byte and computes in 32-bit floats, step by step. Copying that is what
+  makes even near ties sort the same way.
+
+### What I learned
+
+- **A benchmark run once is a claim; one CI runs on every push keeps it true.**
+  The SciFact job fails if any quality score moves by more than 0.0001, and a
+  change that is meant to move quality records the report again in the same
+  pull request, so the reviewer sees exactly what moved.
+- **Golden files keep you honest.** A test compares my scores with
+  Elasticsearch's own output on every run. My tokenizer and Porter stemmer
+  match Elasticsearch's on all 36,007 words tested.
+- **A search page shows text nobody checked.** Any document may contain
+  `<script>`, so browser tests search for documents with markup and check that
+  none of it ever becomes an element.
+
+### Skills this project shows
+
+**Hard skills:** information retrieval (tokenization, stemming, inverted
+indexes, TF-IDF, BM25 and BM25F, phrase queries, fuzzy matching, facets,
+highlighting, autocomplete), Elasticsearch (analyzers, mappings, the query
+DSL, `_explain`), evaluation (nDCG, MRR, MAP, recall, significance testing),
+Python with mypy `--strict` and Hypothesis property tests, FastAPI,
+Playwright browser tests, web security (Content-Security-Policy, XSS), Docker
+and CI/CD with GitHub Actions.
+
+**Soft skills:** scientific honesty (stating which differences could be
+luck), checking my understanding against an outside source instead of
+trusting it, explaining math in plain words, and documenting a difference
+instead of papering over it.
+
+I built this with Claude Code as a pair programmer. I set the direction, made
+the design calls, reviewed every change and held it to the checks above.
 
 ## Contributing
 
