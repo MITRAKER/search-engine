@@ -8,7 +8,7 @@ services:
   elasticsearch:
     # Pinned by digest, like the GitHub Actions; Dependabot proposes updates.
     # CI's integration job runs the same image (tests/test_repo_config.py checks).
-    image: elasticsearch:9.5.7@sha256:5de5288b464c7bc4445637979d505255fc673fa45ad938ba846badc866c4464d
+    image: elasticsearch:9.5.7@sha256:6a49bc82dbe14b1619032578b0769e0ae56f0ddec5e4fe9e3eea1bf468e22500
     environment:
       - discovery.type=single-node      # one node, no cluster
       - xpack.security.enabled=false    # no passwords or TLS: local development only!
